@@ -1,0 +1,792 @@
+import {
+  EXTRA_KEY,
+  findStyleById,
+  getActiveStyle,
+  getAllStyles,
+  getContextSafe,
+  getSettings,
+} from './config.js';
+import { planFloorShots } from './director.js';
+import { openFloatingViewer } from './floating_viewer.js';
+import { generateIllustrationWithNai } from './nai_client.js';
+
+const MAX_HISTORY = 4;
+const busyFloors = new Set();
+const busyShots = new Set();
+const unblurredShots = new Set();
+const expandedCollapsedShots = new Set();
+
+let callbacks = {
+  onOpenDrawer: () => {},
+  onOpenShotEditor: () => {},
+  onToast: () => {},
+};
+let chatObserver = null;
+let observerTimer = null;
+
+export function initFloorRenderer(opts = {}) {
+  callbacks = { ...callbacks, ...opts };
+}
+
+function getMessageAndSwipe(mesId, ctx = getContextSafe()) {
+  if (!ctx || !Array.isArray(ctx.chat)) return null;
+  const idx = Number(mesId);
+  if (!Number.isInteger(idx) || idx < 0 || idx >= ctx.chat.length) return null;
+  const msg = ctx.chat[idx];
+  if (!msg) return null;
+  const swipeId = Number.isInteger(msg.swipe_id) ? msg.swipe_id : 0;
+  return { msg, idx, swipeId, swipeKey: String(swipeId) };
+}
+
+export function getFloorSwipeRecord(mesId, ctx = getContextSafe()) {
+  const info = getMessageAndSwipe(mesId, ctx);
+  if (!info) return null;
+  const bucket = info.msg.extra?.[EXTRA_KEY];
+  if (!bucket || typeof bucket !== 'object') return null;
+  const rec = bucket[info.swipeKey];
+  if (!rec || !Array.isArray(rec.shots)) return null;
+  return rec;
+}
+
+export function saveFloorSwipeRecord(mesId, record, ctx = getContextSafe()) {
+  const info = getMessageAndSwipe(mesId, ctx);
+  if (!info) return false;
+  if (!info.msg.extra || typeof info.msg.extra !== 'object') {
+    info.msg.extra = {};
+  }
+  if (!info.msg.extra[EXTRA_KEY] || typeof info.msg.extra[EXTRA_KEY] !== 'object') {
+    info.msg.extra[EXTRA_KEY] = {};
+  }
+  info.msg.extra[EXTRA_KEY][info.swipeKey] = record;
+  try {
+    if (typeof ctx.saveChatDebounced === 'function') {
+      ctx.saveChatDebounced();
+    } else if (typeof ctx.saveChat === 'function') {
+      ctx.saveChat();
+    }
+  } catch {
+    // Ignore host persistence failures in mocked environments.
+  }
+  return true;
+}
+
+function getFloorElement(mesId) {
+  if (typeof document === 'undefined') return null;
+  return document.querySelector(`#chat .mes[mesid="${Number(mesId)}"]`);
+}
+
+function normalizeForMatch(str) {
+  return String(str || '')
+    .replace(/\s+/g, '')
+    .replace(/[“”"'‘’`]/g, '')
+    .toLowerCase();
+}
+
+function getProseBlocks(mesTextEl) {
+  if (!mesTextEl) return [];
+  return Array.from(mesTextEl.children).filter(
+    (el) =>
+      /^(P|BLOCKQUOTE|UL|OL|DIV)$/i.test(el.tagName) &&
+      !el.hasAttribute('data-lni-ignore') &&
+      !el.classList.contains('sw-choice-dock') &&
+      (el.textContent || '').trim().length > 0
+  );
+}
+
+function findAlternateEngineStyle(currentStyleId, settings) {
+  const current = findStyleById(currentStyleId, settings) || getActiveStyle(settings);
+  if (current.engine === 'v5') {
+    return (
+      findStyleById(current.pairedFallbackId, settings) ||
+      findStyleById('takaki-v45-gloss', settings) ||
+      current
+    );
+  }
+  const all = getAllStyles(settings);
+  const pairedV5 =
+    all.find((s) => s.engine === 'v5' && s.pairedFallbackId === current.id) ||
+    findStyleById('takaki-v5-porcelain', settings);
+  return pairedV5 || current;
+}
+
+function triggerOriginalDownload(imageUrl, filename) {
+  if (!imageUrl || typeof document === 'undefined') return;
+  const link = document.createElement('a');
+  link.href = imageUrl;
+  link.download = filename;
+  link.rel = 'noopener';
+  document.body.appendChild(link);
+  link.click();
+  setTimeout(() => link.remove(), 120);
+}
+
+function updateFloorButtonVisual(mesEl, mesId) {
+  if (!mesEl) return;
+  const btn = mesEl.querySelector('.extraMesButtons .lni-floor-btn');
+  if (!btn) return;
+
+  const isBusy = busyFloors.has(Number(mesId));
+  const rec = getFloorSwipeRecord(mesId);
+  const count = rec?.shots?.filter((s) => s.imageUrl)?.length || 0;
+
+  btn.classList.toggle('is-busy', isBusy);
+  btn.classList.toggle('has-shots', !isBusy && count > 0);
+  btn.classList.toggle('fa-palette', !isBusy);
+  btn.classList.toggle('fa-spinner', isBusy);
+  btn.classList.toggle('fa-spin', isBusy);
+
+  if (!isBusy && count > 0) {
+    btn.setAttribute('data-shot-count', String(count));
+    btn.title = '一键重抽本楼插图（长按打开工作台）';
+  } else if (isBusy) {
+    btn.removeAttribute('data-shot-count');
+    btn.title = '正在分镜并生成本楼插图';
+  } else {
+    btn.removeAttribute('data-shot-count');
+    btn.title = '灵绘生图（长按打开工作台）';
+  }
+}
+
+export function syncFloorButton(mesEl, mesId) {
+  if (!mesEl) return;
+  const info = getMessageAndSwipe(mesId);
+  if (!info || info.msg.is_user || info.msg.is_system) {
+    mesEl.querySelector('.extraMesButtons .lni-floor-btn')?.remove();
+    return;
+  }
+
+  const bar = mesEl.querySelector('.extraMesButtons');
+  if (!bar) return;
+
+  let btn = bar.querySelector('.lni-floor-btn');
+  if (!btn) {
+    btn = document.createElement('div');
+    btn.className = 'mes_button fa-solid fa-palette interactable lni-floor-btn';
+    btn.setAttribute('role', 'button');
+    btn.setAttribute('tabindex', '0');
+    btn.setAttribute('data-lni-ignore', '1');
+    btn.setAttribute('data-lni-mesid', String(mesId));
+
+    let pressTimer = null;
+    let longPressed = false;
+    let downX = 0;
+    let downY = 0;
+
+    const clearTimer = () => {
+      if (pressTimer) {
+        clearTimeout(pressTimer);
+        pressTimer = null;
+      }
+    };
+
+    btn.addEventListener('pointerdown', (e) => {
+      if (e.button && e.button !== 0) return;
+      longPressed = false;
+      downX = e.clientX;
+      downY = e.clientY;
+      clearTimer();
+      pressTimer = setTimeout(() => {
+        longPressed = true;
+        pressTimer = null;
+        callbacks.onOpenDrawer?.();
+      }, 520);
+    });
+
+    btn.addEventListener('pointermove', (e) => {
+      if (!pressTimer) return;
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) > 10) {
+        clearTimer();
+      }
+    });
+
+    btn.addEventListener('pointerup', clearTimer);
+    btn.addEventListener('pointercancel', clearTimer);
+    btn.addEventListener('pointerleave', clearTimer);
+    btn.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (longPressed) {
+        longPressed = false;
+        return;
+      }
+      const targetId = Number(btn.getAttribute('data-lni-mesid'));
+      const existing = getFloorSwipeRecord(targetId);
+      const hasExisting = Boolean(existing?.shots?.length);
+      generateForFloor(targetId, { isRedraw: hasExisting }).catch((err) => {
+        callbacks.onToast?.(err?.message || '生图失败', 'error');
+      });
+    });
+
+    bar.appendChild(btn);
+  } else {
+    btn.setAttribute('data-lni-mesid', String(mesId));
+  }
+
+  updateFloorButtonVisual(mesEl, mesId);
+}
+
+function createShotCardElement(mesId, shot, settings) {
+  const figure = document.createElement('figure');
+  figure.className = 'lni-shot-card';
+  figure.setAttribute('data-lni-ignore', '1');
+  figure.setAttribute('data-lni-shot-id', shot.id);
+
+  const shotBusyKey = `${mesId}:${shot.id}`;
+  const isShotBusy = busyShots.has(shotBusyKey);
+  if (isShotBusy) figure.classList.add('is-shot-busy');
+
+  const displayMode = settings.cardDisplayMode || 'expanded';
+  const isCollapsed = displayMode === 'collapsed' && !expandedCollapsedShots.has(shotBusyKey);
+  const isBlurred = displayMode === 'blur' && !unblurredShots.has(shotBusyKey);
+
+  if (isCollapsed) {
+    figure.classList.add('is-collapsed');
+    const bar = document.createElement('button');
+    bar.type = 'button';
+    bar.className = 'lni-collapsed-pill';
+    bar.innerHTML = `<span class="lni-stage-tag">#${shot.shotIndex} ${escapeHtml(shot.stageLabel || '插图')}</span><span class="lni-collapsed-title">${escapeHtml(shot.titleZh || '点击展开插图')}</span><span class="lni-engine-badge">${shot.engine === 'v5' ? 'V5' : 'V4.5'}</span>`;
+    bar.addEventListener('click', (e) => {
+      e.preventDefault();
+      expandedCollapsedShots.add(shotBusyKey);
+      mountFloorIllustrations(mesId);
+    });
+    figure.appendChild(bar);
+    return figure;
+  }
+
+  const mediaWrap = document.createElement('div');
+  mediaWrap.className = 'lni-shot-media';
+  if (isBlurred) mediaWrap.classList.add('is-blurred');
+
+  const img = document.createElement('img');
+  img.className = 'lni-shot-img';
+  img.src = shot.imageUrl;
+  img.alt = shot.titleZh || shot.stageLabel || '插图';
+  img.loading = 'lazy';
+  img.decoding = 'async';
+
+  img.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (isBlurred) {
+      unblurredShots.add(shotBusyKey);
+      mountFloorIllustrations(mesId);
+      return;
+    }
+    openFloatingViewer(shot.imageUrl, shot.titleZh || shot.stageLabel || '插图预览');
+  });
+  mediaWrap.appendChild(img);
+
+  if (isBlurred) {
+    const mask = document.createElement('div');
+    mask.className = 'lni-blur-veil';
+    mask.innerHTML = `<span class="lni-blur-pill"><i class="fa-solid fa-eye"></i> #${shot.shotIndex} ${escapeHtml(shot.stageLabel || '轻点查看')}</span>`;
+    mask.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      unblurredShots.add(shotBusyKey);
+      mountFloorIllustrations(mesId);
+    });
+    mediaWrap.appendChild(mask);
+  }
+
+  if (isShotBusy) {
+    const busyMask = document.createElement('div');
+    busyMask.className = 'lni-shot-busy-veil';
+    busyMask.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i><span>正在重绘中</span>';
+    mediaWrap.appendChild(busyMask);
+  }
+
+  figure.appendChild(mediaWrap);
+
+  const footer = document.createElement('figcaption');
+  footer.className = 'lni-shot-footer';
+
+  const metaLeft = document.createElement('div');
+  metaLeft.className = 'lni-shot-meta';
+
+  const stageSpan = document.createElement('span');
+  stageSpan.className = 'lni-stage-tag';
+  stageSpan.textContent = `#${shot.shotIndex} ${shot.stageLabel || '定格'}`;
+  metaLeft.appendChild(stageSpan);
+
+  const titleSpan = document.createElement('span');
+  titleSpan.className = 'lni-shot-title';
+  titleSpan.textContent = shot.titleZh || '';
+  metaLeft.appendChild(titleSpan);
+
+  const engineSpan = document.createElement('span');
+  engineSpan.className = `lni-engine-badge ${shot.engine === 'v5' ? 'is-v5' : 'is-v45'}`;
+  engineSpan.textContent = shot.engine === 'v5' ? 'V5' : 'V4.5';
+  if (shot.fallbackReason === 'low_v5_battery') {
+    engineSpan.title = 'V5 周常电量低于阈值，已自动切换配对 V4.5 画风';
+  }
+  metaLeft.appendChild(engineSpan);
+
+  const historyList = Array.isArray(shot.history) ? shot.history : [];
+  if (historyList.length > 1) {
+    const activeIdx = Math.max(0, Math.min(historyList.length - 1, Number(shot.activeHistoryIndex || 0)));
+    const pager = document.createElement('span');
+    pager.className = 'lni-history-pager';
+
+    const prevBtn = document.createElement('button');
+    prevBtn.type = 'button';
+    prevBtn.className = 'lni-pager-btn';
+    prevBtn.textContent = '‹';
+    prevBtn.title = '上一版本';
+    prevBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      switchShotHistory(mesId, shot.id, -1);
+    });
+
+    const label = document.createElement('span');
+    label.className = 'lni-pager-num';
+    label.textContent = `${activeIdx + 1}/${historyList.length}`;
+
+    const nextBtn = document.createElement('button');
+    nextBtn.type = 'button';
+    nextBtn.className = 'lni-pager-btn';
+    nextBtn.textContent = '›';
+    nextBtn.title = '下一版本';
+    nextBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      switchShotHistory(mesId, shot.id, 1);
+    });
+
+    pager.append(prevBtn, label, nextBtn);
+    metaLeft.appendChild(pager);
+  }
+
+  const actionsRight = document.createElement('div');
+  actionsRight.className = 'lni-shot-actions';
+
+  const makeActionBtn = (iconClass, title, onClick) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'lni-shot-action-btn';
+    b.title = title;
+    b.setAttribute('aria-label', title);
+    b.disabled = isShotBusy;
+    b.innerHTML = `<i class="${iconClass}"></i>`;
+    b.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      onClick();
+    });
+    return b;
+  };
+
+  actionsRight.appendChild(
+    makeActionBtn('fa-solid fa-rotate', '同词重抽', () => {
+      redrawSingleShot(mesId, shot.id, { toggleEngine: false }).catch((err) => {
+        callbacks.onToast?.(err?.message || '重抽失败', 'error');
+      });
+    })
+  );
+
+  actionsRight.appendChild(
+    makeActionBtn(
+      'fa-solid fa-repeat',
+      shot.engine === 'v5' ? '切换 V4.5 重画' : '切换 V5 重画',
+      () => {
+        redrawSingleShot(mesId, shot.id, { toggleEngine: true }).catch((err) => {
+          callbacks.onToast?.(err?.message || '切换引擎重画失败', 'error');
+        });
+      }
+    )
+  );
+
+  actionsRight.appendChild(
+    makeActionBtn('fa-solid fa-pen-to-square', '改词重画', () => {
+      callbacks.onOpenShotEditor?.({
+        mesId,
+        shot,
+        onSubmit: async ({ scenePrompt, orientation }) => {
+          await redrawSingleShot(mesId, shot.id, {
+            overridePrompt: scenePrompt,
+            overrideOrientation: orientation,
+          });
+        },
+      });
+    })
+  );
+
+  actionsRight.appendChild(
+    makeActionBtn('fa-solid fa-download', '原图保存', () => {
+      const seedPart = shot.seed || Date.now();
+      triggerOriginalDownload(shot.imageUrl, `luker_f${mesId}_s${shot.shotIndex}_${seedPart}.png`);
+    })
+  );
+
+  if (displayMode === 'collapsed') {
+    actionsRight.appendChild(
+      makeActionBtn('fa-solid fa-chevron-up', '收起插图', () => {
+        expandedCollapsedShots.delete(shotBusyKey);
+        mountFloorIllustrations(mesId);
+      })
+    );
+  }
+
+  footer.append(metaLeft, actionsRight);
+  figure.appendChild(footer);
+  return figure;
+}
+
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function showProgressPill(mesEl, text) {
+  if (!mesEl) return;
+  const mesText = mesEl.querySelector('.mes_text');
+  if (!mesText) return;
+  let pill = mesText.querySelector('.lni-floor-progress');
+  if (!pill) {
+    pill = document.createElement('div');
+    pill.className = 'lni-floor-progress';
+    pill.setAttribute('data-lni-ignore', '1');
+    const choiceDock = mesText.querySelector('.sw-choice-dock');
+    if (choiceDock) {
+      mesText.insertBefore(pill, choiceDock);
+    } else {
+      mesText.appendChild(pill);
+    }
+  }
+  pill.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i><span>${escapeHtml(text)}</span>`;
+}
+
+function clearProgressPill(mesEl) {
+  mesEl?.querySelectorAll('.lni-floor-progress')?.forEach((el) => el.remove());
+}
+
+export function mountFloorIllustrations(mesId) {
+  const mesEl = getFloorElement(mesId);
+  if (!mesEl) return;
+  syncFloorButton(mesEl, mesId);
+
+  const mesTextEl = mesEl.querySelector('.mes_text');
+  if (!mesTextEl) return;
+
+  mesTextEl.querySelectorAll('.lni-shot-card, .lni-floor-gallery').forEach((el) => el.remove());
+
+  const record = getFloorSwipeRecord(mesId);
+  const readyShots = (record?.shots || []).filter((s) => s && s.imageUrl);
+  if (readyShots.length === 0) return;
+
+  const settings = getSettings();
+  const layoutMode = settings.layoutMode || record.layoutMode || 'interleaved';
+  const choiceDock = mesTextEl.querySelector('.sw-choice-dock');
+
+  if (layoutMode === 'bottom') {
+    const gallery = document.createElement('div');
+    gallery.className = 'lni-floor-gallery';
+    gallery.setAttribute('data-lni-ignore', '1');
+    for (const shot of readyShots) {
+      gallery.appendChild(createShotCardElement(mesId, shot, settings));
+    }
+    if (choiceDock) {
+      mesTextEl.insertBefore(gallery, choiceDock);
+    } else {
+      mesTextEl.appendChild(gallery);
+    }
+    return;
+  }
+
+  const blocks = getProseBlocks(mesTextEl);
+  if (blocks.length === 0) {
+    const fallbackGallery = document.createElement('div');
+    fallbackGallery.className = 'lni-floor-gallery';
+    fallbackGallery.setAttribute('data-lni-ignore', '1');
+    for (const shot of readyShots) {
+      fallbackGallery.appendChild(createShotCardElement(mesId, shot, settings));
+    }
+    if (choiceDock) {
+      mesTextEl.insertBefore(fallbackGallery, choiceDock);
+    } else {
+      mesTextEl.appendChild(fallbackGallery);
+    }
+    return;
+  }
+
+  const lastInsertedAfterBlock = new Map();
+  const sorted = [...readyShots].sort((a, b) => (a.shotIndex || 0) - (b.shotIndex || 0));
+
+  for (const shot of sorted) {
+    let targetBlock = null;
+    const anchorNorm = normalizeForMatch(shot.anchorText);
+    if (anchorNorm.length >= 4) {
+      targetBlock = blocks.find((b) => normalizeForMatch(b.textContent).includes(anchorNorm)) || null;
+    }
+    if (!targetBlock) {
+      const idx = Math.max(0, Math.min(blocks.length - 1, Number(shot.paragraphIndex || 1) - 1));
+      targetBlock = blocks[idx];
+    }
+
+    const card = createShotCardElement(mesId, shot, settings);
+    const anchorNode = lastInsertedAfterBlock.get(targetBlock) || targetBlock;
+    anchorNode.insertAdjacentElement('afterend', card);
+    lastInsertedAfterBlock.set(targetBlock, card);
+  }
+}
+
+export function syncAllVisibleFloors() {
+  if (typeof document === 'undefined') return;
+  const nodes = document.querySelectorAll('#chat .mes[mesid]');
+  nodes.forEach((mesEl) => {
+    const mesId = Number(mesEl.getAttribute('mesid'));
+    if (!Number.isInteger(mesId)) return;
+    syncFloorButton(mesEl, mesId);
+    const rec = getFloorSwipeRecord(mesId);
+    const expectedCount = (rec?.shots || []).filter((s) => s?.imageUrl).length;
+    const currentCount = mesEl.querySelectorAll('.lni-shot-card').length;
+    if (expectedCount !== currentCount) {
+      mountFloorIllustrations(mesId);
+    }
+  });
+}
+
+export function startFloorRedrawObserver() {
+  if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return;
+  const chatEl = document.getElementById('chat');
+  if (!chatEl) return;
+
+  if (chatObserver) {
+    chatObserver.disconnect();
+  }
+
+  chatObserver = new MutationObserver((mutations) => {
+    const hasRelevantChange = mutations.some((m) => {
+      const target = m.target;
+      if (target instanceof Element && target.closest('[data-lni-ignore]')) {
+        return false;
+      }
+      return true;
+    });
+    if (!hasRelevantChange) return;
+
+    if (observerTimer) clearTimeout(observerTimer);
+    observerTimer = setTimeout(() => {
+      observerTimer = null;
+      syncAllVisibleFloors();
+    }, 120);
+  });
+
+  chatObserver.observe(chatEl, { childList: true, subtree: true });
+}
+
+export function switchShotHistory(mesId, shotId, delta) {
+  const ctx = getContextSafe();
+  const record = getFloorSwipeRecord(mesId, ctx);
+  if (!record) return;
+  const shot = record.shots.find((s) => s.id === shotId);
+  if (!shot || !Array.isArray(shot.history) || shot.history.length < 2) return;
+
+  const total = shot.history.length;
+  const current = Number(shot.activeHistoryIndex || 0);
+  const nextIdx = (current + delta + total) % total;
+  const item = shot.history[nextIdx];
+  if (!item) return;
+
+  shot.activeHistoryIndex = nextIdx;
+  shot.imageUrl = item.imageUrl;
+  shot.engine = item.engine;
+  shot.seed = item.seed;
+  shot.styleId = item.styleId;
+  record.updatedAt = Date.now();
+
+  saveFloorSwipeRecord(mesId, record, ctx);
+  mountFloorIllustrations(mesId);
+}
+
+export async function generateForFloor(mesId, { isRedraw = false, customShotCount = null } = {}) {
+  const idx = Number(mesId);
+  if (busyFloors.has(idx)) {
+    callbacks.onToast?.('该楼层正在生图中，请稍候', 'info');
+    return null;
+  }
+
+  const ctx = getContextSafe();
+  const info = getMessageAndSwipe(idx, ctx);
+  if (!info || info.msg.is_user || info.msg.is_system) return null;
+
+  const settings = getSettings();
+  const activeStyle = getActiveStyle(settings);
+  const shotCount = customShotCount || settings.imagesPerFloor || 1;
+  const prevRecord = getFloorSwipeRecord(idx, ctx);
+  const mesEl = getFloorElement(idx);
+
+  busyFloors.add(idx);
+  updateFloorButtonVisual(mesEl, idx);
+  showProgressPill(mesEl, `正在由分镜导演规划 ${shotCount} 张画面`);
+
+  try {
+    const recentMessages = ctx.chat.slice(Math.max(0, idx - 2), idx);
+    const plan = await planFloorShots({
+      mesText: info.msg.mes,
+      shotCount,
+      settings,
+      ctx,
+      recentMessages,
+    });
+
+    const nextRecord = {
+      updatedAt: Date.now(),
+      directorPreset: plan.directorPreset,
+      styleId: activeStyle.id,
+      layoutMode: settings.layoutMode,
+      shots: [],
+    };
+
+    for (let i = 0; i < plan.shots.length; i += 1) {
+      const planned = plan.shots[i];
+      showProgressPill(
+        getFloorElement(idx),
+        `正在绘制第 ${i + 1}/${plan.shots.length} 张 · ${planned.stageLabel}`
+      );
+
+      const generated = await generateIllustrationWithNai({
+        scenePrompt: planned.scenePrompt,
+        orientation: planned.orientation,
+        style: activeStyle,
+        settings,
+        mesId: idx,
+        swipeId: info.swipeId,
+        shotIndex: planned.shotIndex,
+        ctx,
+      });
+
+      const historyEntry = {
+        imageUrl: generated.imageUrl,
+        engine: generated.engine,
+        seed: generated.seed,
+        styleId: generated.styleId,
+        createdAt: Date.now(),
+      };
+
+      const prevShot = isRedraw ? prevRecord?.shots?.[i] : null;
+      const mergedHistory = [
+        historyEntry,
+        ...(Array.isArray(prevShot?.history) ? prevShot.history : []),
+      ].slice(0, MAX_HISTORY);
+
+      nextRecord.shots.push({
+        ...planned,
+        width: generated.width,
+        height: generated.height,
+        engine: generated.engine,
+        model: generated.model,
+        styleId: generated.styleId,
+        fallbackReason: generated.fallbackReason,
+        fullPrompt: generated.fullPrompt,
+        negativePrompt: generated.negativePrompt,
+        seed: generated.seed,
+        imageUrl: generated.imageUrl,
+        history: mergedHistory,
+        activeHistoryIndex: 0,
+      });
+      nextRecord.updatedAt = Date.now();
+
+      saveFloorSwipeRecord(idx, nextRecord, ctx);
+      mountFloorIllustrations(idx);
+
+      if (generated.fallbackReason === 'low_v5_battery') {
+        callbacks.onToast?.('V5 电量低于保护线，已自动切至配对 V4.5 画风', 'warn');
+      }
+    }
+
+    return nextRecord;
+  } finally {
+    busyFloors.delete(idx);
+    clearProgressPill(getFloorElement(idx));
+    updateFloorButtonVisual(getFloorElement(idx), idx);
+  }
+}
+
+export async function redrawSingleShot(
+  mesId,
+  shotId,
+  { toggleEngine = false, overridePrompt = null, overrideOrientation = null } = {}
+) {
+  const idx = Number(mesId);
+  const shotKey = `${idx}:${shotId}`;
+  if (busyShots.has(shotKey)) return null;
+
+  const ctx = getContextSafe();
+  const info = getMessageAndSwipe(idx, ctx);
+  const record = getFloorSwipeRecord(idx, ctx);
+  if (!info || !record) return null;
+
+  const shot = record.shots.find((s) => s.id === shotId);
+  if (!shot) return null;
+
+  const settings = getSettings();
+  const effectiveSettings = toggleEngine ? { ...settings, enginePolicy: 'auto_fallback' } : settings;
+  const targetStyle = toggleEngine
+    ? findAlternateEngineStyle(shot.styleId || settings.activeStyleId, settings)
+    : findStyleById(shot.styleId, settings) || getActiveStyle(settings);
+
+  const nextPrompt =
+    typeof overridePrompt === 'string' && overridePrompt.trim()
+      ? overridePrompt.trim()
+      : shot.scenePrompt;
+  const nextOrientation = overrideOrientation || shot.orientation || 'portrait';
+
+  busyShots.add(shotKey);
+  mountFloorIllustrations(idx);
+
+  try {
+    const generated = await generateIllustrationWithNai({
+      scenePrompt: nextPrompt,
+      orientation: nextOrientation,
+      style: targetStyle,
+      settings: effectiveSettings,
+      mesId: idx,
+      swipeId: info.swipeId,
+      shotIndex: shot.shotIndex,
+      ctx,
+    });
+
+    const newEntry = {
+      imageUrl: generated.imageUrl,
+      engine: generated.engine,
+      seed: generated.seed,
+      styleId: generated.styleId,
+      createdAt: Date.now(),
+    };
+
+    const existingHistory = Array.isArray(shot.history) ? shot.history : [];
+    shot.history = [newEntry, ...existingHistory].slice(0, MAX_HISTORY);
+    shot.activeHistoryIndex = 0;
+    shot.scenePrompt = nextPrompt;
+    shot.orientation = nextOrientation;
+    shot.width = generated.width;
+    shot.height = generated.height;
+    shot.engine = generated.engine;
+    shot.model = generated.model;
+    shot.styleId = generated.styleId;
+    shot.fallbackReason = generated.fallbackReason;
+    shot.fullPrompt = generated.fullPrompt;
+    shot.negativePrompt = generated.negativePrompt;
+    shot.seed = generated.seed;
+    shot.imageUrl = generated.imageUrl;
+    record.updatedAt = Date.now();
+
+    saveFloorSwipeRecord(idx, record, ctx);
+    callbacks.onToast?.(`第 ${shot.shotIndex} 张已重绘完成 (${generated.engine === 'v5' ? 'V5' : 'V4.5'})`, 'ok');
+    return shot;
+  } finally {
+    busyShots.delete(shotKey);
+    mountFloorIllustrations(idx);
+  }
+}
