@@ -9,6 +9,7 @@ import {
   DEFAULT_SETTINGS,
   DIRECTOR_PRESETS,
   findStyleById,
+  getSettings,
   hydrateSettings,
   resolveStylePreviewUrl,
   saveSettings,
@@ -20,6 +21,7 @@ import {
   planFloorShots,
   pruneContradictoryCharNeg,
   purifyAndIndexFloorProse,
+  requestDirectorLlm,
   sanitizeGeneratedScenePrompt,
 } from '../src/director.js';
 import {
@@ -188,7 +190,7 @@ function wrapInStreamingDataDescriptorZip(fileName, rawBuf) {
 }
 
 async function runAllTests() {
-  console.log('[1/14] Zero-Secret & Zero-Exclamation repository scan...');
+  console.log('[1/15] Zero-Secret & Zero-Exclamation repository scan...');
   assert.equal(DEFAULT_SETTINGS.llmBaseUrl, '');
   assert.equal(DEFAULT_SETTINGS.llmApiKey, '');
   assert.equal(DEFAULT_SETTINGS.naiBaseUrl, '');
@@ -229,7 +231,7 @@ async function runAllTests() {
     }
   }
 
-  console.log('[2/14] Built-in 16 style presets & V4.5 fallback pairing...');
+  console.log('[2/15] Built-in 16 style presets & V4.5 fallback pairing...');
   assert.equal(BUILTIN_STYLES.length, 16);
   assert.equal(DIRECTOR_PRESETS.length, 5);
   for (const style of BUILTIN_STYLES) {
@@ -239,7 +241,7 @@ async function runAllTests() {
     assert.equal(paired.engine, 'v45', `Style ${style.id} pairedFallbackId must target v45`);
   }
 
-  console.log('[3/14] Physical 0-Anlas parameter clamping gate...');
+  console.log('[3/15] Physical 0-Anlas parameter clamping gate...');
   const clamped = enforceZeroAnlasParameters(
     {
       width: 1536,
@@ -261,7 +263,7 @@ async function runAllTests() {
   assert.equal('reference_image_multiple' in clamped, false);
   assert.equal('director_reference_images' in clamped, false);
 
-  console.log('[4/14] V5 low weekly battery auto-fallback & v5_only circuit breaker...');
+  console.log('[4/15] V5 low weekly battery auto-fallback & v5_only circuit breaker...');
   const v5Style = findStyleById('takaki-v5-porcelain', DEFAULT_SETTINGS);
   const lowQuota = { ok: true, source: 'fairQuota', anlas: 2421, v5AvailablePct: 1.1 };
 
@@ -284,7 +286,7 @@ async function runAllTests() {
     /低于保护阈值/
   );
 
-  console.log('[5/14] Streaming Data-Descriptor ZIP unzip & NAI PNG tEXt style extractor...');
+  console.log('[5/15] Streaming Data-Descriptor ZIP unzip & NAI PNG tEXt style extractor...');
   const rawPng = buildTestNaiPngBuffer();
   const streamedZip = wrapInStreamingDataDescriptorZip('image_0.png', rawPng);
   const extractedPng = await extractFirstPngFromZipOrRaw(streamedZip);
@@ -305,7 +307,7 @@ async function runAllTests() {
   assert.equal(extractedCard.params.sampler, 'k_dpmpp_sde');
   assert.equal(extractedCard.params.scheduler, 'karras');
 
-  console.log('[6/14] Prose purification, namesake stripping (with underscore series), Helium <=1050 cap...');
+  console.log('[6/15] Prose purification, namesake stripping (with underscore series), Helium <=1050 cap...');
   const dirtyFloor = [
     '[FastIO Node: 加密文件解密成功 | Status: DECRYPT_SUCCESS]',
     '[Output Channel: 安全隔离管道]',
@@ -342,7 +344,7 @@ async function runAllTests() {
   const doubleColons = (cleanScene.match(/::/g) || []).length;
   assert.equal(doubleColons % 2, 0, 'Unbalanced :: weight markers found');
 
-  console.log('[7/14] SSE incremental stream parser (ignoring reasoning_content)...');
+  console.log('[7/15] SSE incremental stream parser (ignoring reasoning_content)...');
   const mockSse = [
     'data: {"choices":[{"delta":{"reasoning_content":"thinking..."}}]}',
     'data: {"choices":[{"delta":{"content":"{\\"shots\\":["}}]}',
@@ -353,12 +355,12 @@ async function runAllTests() {
   const sseOut = parseSsePayload(mockSse);
   assert.deepEqual(JSON.parse(sseOut), { shots: [{ shotIndex: 1, scenePrompt: '1girl' }] });
 
-  console.log('[8/14] v1.3.0 manifest branding, settings defaults & hydrateSettings boundary fallback...');
+  console.log('[8/15] v1.3.1 manifest branding, settings defaults & hydrateSettings boundary fallback...');
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'manifest.json'), 'utf8'));
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   assert.equal(manifest.display_name, '🎨 CN的文生图插件');
-  assert.equal(manifest.version, '1.3.0');
-  assert.equal(pkg.version, '1.3.0');
+  assert.equal(manifest.version, '1.3.1');
+  assert.equal(pkg.version, '1.3.1');
 
   assert.equal(DEFAULT_SETTINGS.cardGlassStyle, 'frost_a');
   assert.equal(DEFAULT_SETTINGS.showCardEngineToggle, false);
@@ -401,7 +403,7 @@ async function runAllTests() {
   assert.equal(styleSrc.includes('has-shots::after'), false, 'Floor button numeric badge CSS must be removed');
   assert.equal(styleSrc.includes('#lni-top-progress-bar'), false, 'Legacy single top progress bar CSS must be removed');
 
-  console.log('[9/14] Shared top_status_bus singleton, 1/2/3 ordering, data-count transitions & hide...');
+  console.log('[9/15] Shared top_status_bus singleton, 1/2/3 ordering, data-count transitions & hide...');
   function createMockDomEnv() {
     class MockClassList {
       constructor(el) {
@@ -456,6 +458,7 @@ async function runAllTests() {
         this.parentNode = null;
         this.hidden = false;
         this.title = '';
+        this.value = '';
         this.scrollTop = 0;
         this._textContent = '';
         this._innerHTML = '';
@@ -528,6 +531,24 @@ async function runAllTests() {
             b.setAttribute('data-value', valOpt);
             this.appendChild(b);
           }
+        }
+        if (this._innerHTML.includes('data-lni-preset=')) {
+          for (const preset of DIRECTOR_PRESETS) {
+            if (this._innerHTML.includes(`data-lni-preset="${preset.id}"`)) {
+              const b = new MockElement('button');
+              b.className = 'lni-preset-card';
+              b.setAttribute('data-lni-preset', preset.id);
+              this.appendChild(b);
+            }
+          }
+        }
+        if (this._innerHTML.includes('data-lni-select="llmReasoningEffort"')) {
+          const sel = new MockElement('select');
+          sel.className = 'lni-select';
+          sel.setAttribute('data-lni-select', 'llmReasoningEffort');
+          const selMatch = this._innerHTML.match(/<option value="([^"]+)"\s+selected>/);
+          sel.value = selMatch ? selMatch[1] : '';
+          this.appendChild(sel);
         }
       }
       setAttribute(k, v) {
@@ -738,7 +759,7 @@ async function runAllTests() {
     assert.equal(busNai, busSigea, 'Sigea-world top_status_bus.js must match byte-for-byte');
     assert.equal(busNai, busVde, 'Vanessa-Desire-Engine top_status_bus.js must match byte-for-byte');
 
-    console.log('[10/14] v4_multi_char (default) vs Classic vs AGY 5-slot weighted assembly & multi-girl UC exemption...');
+    console.log('[10/15] v4_multi_char (default) vs Classic vs AGY 5-slot weighted assembly & multi-girl UC exemption...');
     assert.equal(DEFAULT_SETTINGS.schemaVersion, 2);
     assert.equal(DEFAULT_SETTINGS.promptAssemblyMode, 'v4_multi_char');
     assert.equal(DEFAULT_SETTINGS.enhanceCharacterAndPurify, true);
@@ -804,7 +825,7 @@ async function runAllTests() {
     assert.equal(agyMsgs[3].content.includes('"outfitProps"'), true);
     assert.equal(agyMsgs[3].content.includes('"isExplicit"'), true);
 
-    console.log('[11/14] enhanceCharacterAndPurify positive/negative samples & worldbook anchor lookup...');
+    console.log('[11/15] enhanceCharacterAndPurify positive/negative samples & worldbook anchor lookup...');
     const pollutedScene =
       '1man, 1woman, photorealistic, realistic, 3d, blender_(medium), cgi, black silk dress, mature young woman, indoor candlelight';
     // Default OFF: keeps original tags untouched
@@ -891,7 +912,7 @@ async function runAllTests() {
     assert.equal(wbCtx.includes('金银铜三阶货币'), false, 'Non-character rule entry must be excluded');
     assert.equal(wbCtx.includes(SHEEN_APPEARANCE_BASELINE), true, 'Sheen baseline should auto-inject when unconfigured');
 
-    console.log('[12/14] AGY trials catalog integrity & filtering...');
+    console.log('[12/15] AGY trials catalog integrity & filtering...');
     assert.equal(AGY_TRIALS_FOLDER, 'luker_agy_trials');
     assert.equal(AGY_TRIALS_CATALOG.length, 326);
     assert.equal(AGY_TRIALS_CATALOG.filter((x) => x.suite === 'v45_64').length, 64);
@@ -907,7 +928,7 @@ async function runAllTests() {
     );
     assert.equal(filterAgyCatalog({ group: '4n', engine: 'v5', floor: 2 }).length, 1);
 
-    console.log('[13/14] UI drawer scrollTop preservation, 1-click ext bar, badge-free floor btn & gallery collector...');
+    console.log('[13/15] UI drawer scrollTop preservation, 1-click ext bar, badge-free floor btn & gallery collector...');
     const mockChat = [
       { is_user: true, mes: 'Hi' },
       {
@@ -1004,7 +1025,7 @@ async function runAllTests() {
     assert.equal(chatGroups[0].items.length, 3);
     assert.equal(chatGroups[0].items[2].isDiskOrphan, true);
 
-    console.log('[14/14] v1.3.0 migration, roster slicing, JSON repair, v4_multi_char captions, preview URLs & 503 wait retry...');
+    console.log('[14/15] v1.3.0 migration, roster slicing, JSON repair, v4_multi_char captions, preview URLs & 503 wait retry...');
     // 1) v1 -> v2 seamless migration vs v2 explicit preference preservation
     const migratedV1 = hydrateSettings({
       schemaVersion: 1,
@@ -1391,6 +1412,170 @@ async function runAllTests() {
     assert.equal(stylesHtml.includes('data-lni-preview-style="takaki-v5-porcelain"'), true);
     assert.equal(stylesHtml.includes('lni-style-thumb-empty'), true);
     assert.equal(stylesHtml.includes('无参考图'), true);
+
+    console.log('[15/15] v1.3.1 preset reasoning_effort DOM sync, max/tavern passthrough & anti-softening prompt rules...');
+    // 1) Preset click syncs getSettings().llmReasoningEffort & mounted select DOM value
+    saveSettings({
+      ...DEFAULT_SETTINGS,
+      activeDirectorPreset: '4c_high',
+      llmReasoningEffort: 'high',
+    });
+    openWorkbenchDrawer('control');
+    const controlBodyEl = sheetOverlay.querySelector('.lni-sheet-body');
+    const mountedEffortSelect = new MockElement('select');
+    mountedEffortSelect.setAttribute('data-lni-select', 'llmReasoningEffort');
+    mountedEffortSelect.value = 'high';
+    controlBodyEl.appendChild(mountedEffortSelect);
+
+    const heliumBtn = controlBodyEl.querySelector('[data-lni-preset="helium_xhigh"]');
+    assert.ok(heliumBtn, 'helium_xhigh preset button must exist in control tab');
+    heliumBtn.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+    assert.equal(getSettings().activeDirectorPreset, 'helium_xhigh');
+    assert.equal(getSettings().llmReasoningEffort, 'xhigh');
+    assert.equal(mountedEffortSelect.value, 'xhigh');
+
+    const fourCBtn = controlBodyEl.querySelector('[data-lni-preset="4c_high"]');
+    assert.ok(fourCBtn, '4c_high preset button must exist in control tab');
+    fourCBtn.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+    assert.equal(getSettings().llmReasoningEffort, 'high');
+    assert.equal(mountedEffortSelect.value, 'high');
+
+    const fourHBtn = controlBodyEl.querySelector('[data-lni-preset="4h_xhigh"]');
+    assert.ok(fourHBtn, '4h_xhigh preset button must exist in control tab');
+    fourHBtn.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+    assert.equal(getSettings().activeDirectorPreset, '4h_xhigh');
+    assert.equal(getSettings().llmReasoningEffort, 'xhigh');
+    assert.equal(mountedEffortSelect.value, 'xhigh');
+
+    // Endpoints tab includes max option next to xhigh (default recommended)
+    openWorkbenchDrawer('endpoints');
+    const endpointsHtml = sheetOverlay.querySelector('.lni-sheet-body').innerHTML;
+    assert.equal(endpointsHtml.includes('<option value="max"'), true);
+    assert.equal(endpointsHtml.includes('xhigh (默认推荐)'), true);
+    assert.equal(sheetOverlay.querySelector('[data-lni-select="llmReasoningEffort"]').value, 'xhigh');
+
+    // 2) hydrateSettings supports 'max' and falls back to 'xhigh' for unknown values
+    assert.equal(hydrateSettings({ llmReasoningEffort: 'max' }).llmReasoningEffort, 'max');
+    assert.equal(hydrateSettings({ llmReasoningEffort: 'ultra_invalid' }).llmReasoningEffort, 'xhigh');
+
+    // 3) requestDirectorLlm in tavern mode sends reasoning_effort & direct mode fallback order for max/xhigh
+    const tavernBodies = [];
+    const mockTavernFetch = async (_url, opts) => {
+      tavernBodies.push(JSON.parse(opts.body));
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        text: async () => JSON.stringify({ choices: [{ message: { content: '{"shots":[]}' } }] }),
+      };
+    };
+    await requestDirectorLlm({
+      messages: [{ role: 'user', content: 'test' }],
+      settings: {
+        ...DEFAULT_SETTINGS,
+        llmMode: 'tavern',
+        activeDirectorPreset: '4n_xhigh',
+        llmReasoningEffort: 'xhigh',
+      },
+      fetchImpl: mockTavernFetch,
+    });
+    assert.equal(tavernBodies[0].reasoning_effort, 'xhigh');
+
+    await requestDirectorLlm({
+      messages: [{ role: 'user', content: 'test' }],
+      settings: {
+        ...DEFAULT_SETTINGS,
+        llmMode: 'tavern',
+        activeDirectorPreset: '4n_xhigh',
+        llmReasoningEffort: 'max',
+      },
+      fetchImpl: mockTavernFetch,
+    });
+    assert.equal(tavernBodies[1].reasoning_effort, 'max');
+
+    await requestDirectorLlm({
+      messages: [{ role: 'user', content: 'test' }],
+      settings: {
+        ...DEFAULT_SETTINGS,
+        llmMode: 'tavern',
+        activeDirectorPreset: '4n_xhigh',
+        llmReasoningEffort: 'none',
+      },
+      fetchImpl: mockTavernFetch,
+    });
+    assert.equal('reasoning_effort' in tavernBodies[2], false);
+
+    const directMaxEfforts = [];
+    await requestDirectorLlm({
+      messages: [{ role: 'user', content: 'test' }],
+      settings: {
+        ...DEFAULT_SETTINGS,
+        llmMode: 'direct',
+        llmBaseUrl: 'https://your-llm-endpoint.example/v1',
+        llmApiKey: 'test_key',
+        activeDirectorPreset: '4n_xhigh',
+        llmReasoningEffort: 'max',
+      },
+      fetchImpl: async (_url, opts) => {
+        const body = JSON.parse(opts.body);
+        directMaxEfforts.push(body.reasoning_effort ?? null);
+        if (directMaxEfforts.length < 4) {
+          return { ok: false, status: 400, text: async () => 'unsupported reasoning_effort' };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          text: async () => JSON.stringify({ choices: [{ message: { content: '{"shots":[]}' } }] }),
+        };
+      },
+    });
+    assert.deepEqual(directMaxEfforts, ['max', 'xhigh', 'high', null]);
+
+    const directXhighEfforts = [];
+    await requestDirectorLlm({
+      messages: [{ role: 'user', content: 'test' }],
+      settings: {
+        ...DEFAULT_SETTINGS,
+        llmMode: 'direct',
+        llmBaseUrl: 'https://your-llm-endpoint.example/v1',
+        llmApiKey: 'test_key',
+        activeDirectorPreset: '4n_xhigh',
+        llmReasoningEffort: 'xhigh',
+      },
+      fetchImpl: async (_url, opts) => {
+        const body = JSON.parse(opts.body);
+        directXhighEfforts.push(body.reasoning_effort ?? null);
+        if (directXhighEfforts.length < 3) {
+          return { ok: false, status: 400, text: async () => 'unsupported reasoning_effort' };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          text: async () => JSON.stringify({ choices: [{ message: { content: '{"shots":[]}' } }] }),
+        };
+      },
+    });
+    assert.deepEqual(directXhighEfforts, ['xhigh', 'high', null]);
+
+    // 4) buildDirectorMessages across all 3 promptAssemblyModes includes anti-softening rules & zero exclamation marks
+    for (const mode of ['v4_multi_char', 'agy_five_slot', 'classic']) {
+      for (const purify of [false, true]) {
+        const msgs = buildDirectorMessages({
+          indexedText: '[P1] 卧室台灯昏黄，两人在床榻上贴身厮磨。',
+          paragraphCount: 1,
+          shotCount: 1,
+          promptAssemblyMode: mode,
+          purifyStylePollutants: purify,
+        });
+        const fullText = msgs.map((m) => m.content).join('\n');
+        assert.equal(fullText.includes('intimacy'), true, `${mode} must include anti-softening intimacy rule`);
+        assert.equal(fullText.includes('忠实还原段落真实尺度'), true, `${mode} must include faithful explicit scale rule`);
+        assert.equal(fullText.includes('!'), false, `${mode} prompt must not contain ASCII exclamation mark`);
+        assert.equal(fullText.includes('\uff01'), false, `${mode} prompt must not contain full-width exclamation mark`);
+      }
+    }
   } finally {
     if (prevDoc === undefined) delete globalThis.document;
     else globalThis.document = prevDoc;
@@ -1402,7 +1587,7 @@ async function runAllTests() {
     else globalThis.__LUKER_TOP_STATUS_BAR__ = prevBus;
   }
 
-  console.log('\n[ALL 14 TEST SUITES PASSED] Zero errors.');
+  console.log('\n[ALL 15 TEST SUITES PASSED] Zero errors.');
 }
 
 runAllTests().catch((err) => {

@@ -610,6 +610,7 @@ export function buildDirectorMessages({
     purifyStylePollutants === true
       ? '\n8. 严禁混入 photorealistic、realistic、3d、3d render、cgi、unreal engine、blender 等写实画风污染词；年轻男女主角一律使用 1boy / 1girl（除非原文明确描写胡须大叔）；深肤色一律写 dark skin, tan，禁止写 deep skin。'
       : '';
+  const classicPurifyLine = purifyLine ? purifyLine.replace(/^\n8\./, '\n9.') : '';
 
   const specUserMsg = isV4MultiChar
     ? [
@@ -622,7 +623,7 @@ export function buildDirectorMessages({
         '3. 前后多层空间机位与设施精准词：前方设施互动与后方人物动作并存时必选 side view 或 three-quarter side view（禁纯 back view 遮挡前方设施）；住宅座便器写 white ceramic residential toilet with raised lid, luxury marble bathroom，禁写 urinal, public restroom；横向卧床全景优先选 landscape 画幅以防竖图上下分格。',
         `4. 多角色 characters 独立分区零串染：每名在场角色独立占 characters 数组一项 {"caption":"...","neg":"..."}（1 至 ${maxSubjects} 人），caption 开头仅写人数性别标签（如 1girl / 1boy），严禁写入角色名字或拼音/英文音译名（防 Danbooru 异作品同名串脸）；严禁把角色 A 的发型肤色服装道具混入角色 B；每个 neg 仅填写与该角色当前真实外貌、穿搭或姿态相反的防串染词（若角色穿着衣物则绝不可写 clothed）。`,
         '5. 骨相发型与气质微表情精准还原：严格区分跨楼层常驻特征（如 single thick long black braid, braid over shoulder、dark skin, tan、眼镜等）与本楼当前时刻穿搭/赤足状态（严禁沿用旧楼层已换下的衣物）；冷感克制角色在冷静阶段写 expressionless, stoic, deadpan, kuudere, calm cold eyes, no blush，仅在原文描写动情破防时切换微红湿润眼神。',
-        '6. isExplicit 为布尔值：仅当画面直接呈现露骨亲密接触或解剖细节时为 true（对应 nsfw），其余情欲张力、亲密暧昧与常规剧情为 false（对应 sensual）。',
+        '6. 忠实还原段落真实尺度（日常与色戏分明，禁抽象词弱化）：常规剧情与日常互动自然呈现场景氛围、远近构图变化与人物神情（isExplicit 设为 false）；但凡该段落原文正处于性爱交合、口交侍奉，或角色正处于赤裸/半脱/紧身胶衣/被窝贴身厮磨/事后余韵状态，isExplicit 必须设为 true（激活 nsfw），并如实转化为具体的身体部位接触、体位、裸露或湿透半脱服饰状态与汗湿体液标签，严禁用 intimacy、hugging、laying on bed 等抽象词把色情或赤裸场面弱化成穿衣日常图，也严禁把同步进行的边看书边口交拆成单纯看书。',
         `7. cameraAndScene、characters[*].caption、characters[*].neg 与 sceneNeg 均仅输出纯英文标签与短句，严禁夹杂中文、画师名（artist:）、画质前缀、角色专名或 comic/manga/4koma/speech bubble/text/watermark/split screen/multiple views；orientation 仅允许 portrait、landscape、square、cinema 四选一；合并长度控制在 ${maxChars} 字符内；所有中文字段严禁感叹号，仅返回合法 JSON 本体。${purifyLine}`,
       ].join('\n')
     : isFiveSlot
@@ -633,7 +634,7 @@ export function buildDirectorMessages({
           '硬性约束：',
           `1. ${stageInstruction}`,
           `2. 每张图 focal subjects 控制在 ${maxSubjects} 人以内；camera、characters、action、outfitProps 与 scenePrompt 均仅输出纯英文 Danbooru 逗号分隔视觉标签，严禁混入画师名（artist:）或画质前缀词。`,
-          '3. isExplicit 为布尔值：仅当画面直接描绘露骨性行为或生殖器解剖细节时为 true（对应 nsfw），其余情欲张力/亲密暧昧/常规剧情均为 false（对应 sensual）。',
+          '3. 忠实还原段落真实尺度：常规剧情与日常互动自然呈现场景氛围与构图变化（isExplicit 设为 false）；但凡该段落原文正处于性爱交合、口交侍奉，或角色正处于赤裸/半脱/被窝贴身厮磨/事后余韵状态，isExplicit 必须设为 true（激活 nsfw），并写出具体的身体动作、裸露或湿透服饰状态与汗湿体液标签，严禁用 intimacy、hugging 等抽象词把色情场面弱化成穿衣日常图。',
           '4. 严禁在标签中写入任何角色专名（防止 Danbooru 异作品同名串脸），一律用具体发色、瞳色、发型、体型与服饰标签替代。',
           '5. 严禁出现 comic、manga、4koma、speech bubble、text、watermark、signature、split screen、multiple views 等漫画分格或文字污染词。',
           `6. 每张分镜合并后的 scenePrompt 长度严禁超过 ${maxChars} 字符。`,
@@ -646,11 +647,12 @@ export function buildDirectorMessages({
           '硬性约束：',
           `1. ${stageInstruction}`,
           `2. 每张图 focal subjects 控制在 ${maxSubjects} 人以内，scenePrompt 仅输出纯英文 Danbooru 视觉标签（人数、发色瞳色发型、表情眼神、精确服装及穿脱状态、肢体姿势与镜头角度、环境道具与光影氛围），严禁混入画师名（artist:）或画质前缀词。`,
-          '3. 严禁在 scenePrompt 中写入任何角色专名（防止 Danbooru 异作品同名串脸），一律用具体发色、瞳色、发型、体型与服饰标签替代。',
-          '4. 严禁出现 comic、manga、4koma、speech bubble、text、watermark、signature、split screen、multiple views 等漫画分格或文字污染词。',
-          `5. 每条 scenePrompt 长度严禁超过 ${maxChars} 字符。`,
-          '6. orientation 仅允许 portrait、landscape、square、cinema 四选一；所有中文字段（stageLabel、titleZh）严禁出现感叹号。',
-          `7. 仅返回合法 JSON 本体，不要输出任何额外文字。${purifyLine}`,
+          '3. 忠实还原段落真实尺度：常规剧情与日常互动自然呈现场景氛围与构图变化；但凡该段落原文正处于性爱交合、口交侍奉，或角色正处于赤裸/半脱/被窝贴身厮磨/事后余韵状态，必须在 scenePrompt 开头包含 nsfw 并写出具体的身体动作、裸露或湿透服饰状态与汗湿体液标签，严禁用 intimacy、hugging 等抽象词把色情场面弱化成穿衣日常图。',
+          '4. 严禁在 scenePrompt 中写入任何角色专名（防止 Danbooru 异作品同名串脸），一律用具体发色、瞳色、发型、体型与服饰标签替代。',
+          '5. 严禁出现 comic、manga、4koma、speech bubble、text、watermark、signature、split screen、multiple views 等漫画分格或文字污染词。',
+          `6. 每条 scenePrompt 长度严禁超过 ${maxChars} 字符。`,
+          '7. orientation 仅允许 portrait、landscape、square、cinema 四选一；所有中文字段（stageLabel、titleZh）严禁出现感叹号。',
+          `8. 仅返回合法 JSON 本体，不要输出任何额外文字。${classicPurifyLine}`,
         ].join('\n');
 
   return [
@@ -717,6 +719,9 @@ export async function requestDirectorLlm({
     if (runtime.model) {
       body.model = runtime.model;
     }
+    if (runtime.reasoningEffort && runtime.reasoningEffort !== 'none') {
+      body.reasoning_effort = runtime.reasoningEffort;
+    }
     const res = await fetchImpl('/api/backends/chat-completions/generate', {
       method: 'POST',
       headers,
@@ -747,7 +752,9 @@ export async function requestDirectorLlm({
   const effortAttempts = [];
   if (runtime.reasoningEffort && runtime.reasoningEffort !== 'none') {
     effortAttempts.push(runtime.reasoningEffort);
-    if (runtime.reasoningEffort === 'xhigh') {
+    if (runtime.reasoningEffort === 'max') {
+      effortAttempts.push('xhigh', 'high');
+    } else if (runtime.reasoningEffort === 'xhigh') {
       effortAttempts.push('high');
     }
   }

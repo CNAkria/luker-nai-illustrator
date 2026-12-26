@@ -165,7 +165,7 @@ export function hydrateSettings(raw) {
   merged.llmBaseUrl = typeof merged.llmBaseUrl === 'string' ? merged.llmBaseUrl.trim() : '';
   merged.llmApiKey = typeof merged.llmApiKey === 'string' ? merged.llmApiKey.trim() : '';
   merged.llmCustomModel = typeof merged.llmCustomModel === 'string' ? merged.llmCustomModel.trim() : '';
-  merged.llmReasoningEffort = ['xhigh', 'high', 'medium', 'low', 'none'].includes(merged.llmReasoningEffort)
+  merged.llmReasoningEffort = ['max', 'xhigh', 'high', 'medium', 'low', 'none'].includes(merged.llmReasoningEffort)
     ? merged.llmReasoningEffort
     : 'xhigh';
   merged.naiBaseUrl = typeof merged.naiBaseUrl === 'string' ? merged.naiBaseUrl.trim() : '';

@@ -1,6 +1,6 @@
 {
   "name": "luker-nai-illustrator",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "🎨 CN的文生图插件 - Mobile Luker & SillyTavern zero-preset per-floor multi-stage NovelAI V4.5/V5 text-to-image extension",
   "type": "module",
   "scripts": {

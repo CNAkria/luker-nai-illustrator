@@ -594,6 +594,7 @@ function renderEndpointsTab(settings) {
         <div class="lni-field">
           <label>思考推理强度 (reasoning_effort)</label>
           <select class="lni-select" data-lni-select="llmReasoningEffort">
+            <option value="max" ${settings.llmReasoningEffort === 'max' ? 'selected' : ''}>max</option>
             <option value="xhigh" ${settings.llmReasoningEffort === 'xhigh' ? 'selected' : ''}>xhigh (默认推荐)</option>
             <option value="high" ${settings.llmReasoningEffort === 'high' ? 'selected' : ''}>high</option>
             <option value="medium" ${settings.llmReasoningEffort === 'medium' ? 'selected' : ''}>medium</option>
@@ -709,13 +710,18 @@ function bindBodyEvents(bodyEl) {
     btn.addEventListener('click', () => {
       const id = btn.getAttribute('data-lni-preset');
       const preset = DIRECTOR_PRESETS.find((p) => p.id === id);
-      updateSettings({
+      const next = updateSettings({
         activeDirectorPreset: id,
         llmReasoningEffort: preset?.reasoningEffort || 'high',
       });
       bodyEl.querySelectorAll('[data-lni-preset]').forEach((peer) => {
         peer.classList.toggle('is-active', peer.getAttribute('data-lni-preset') === id);
       });
+      const effortSelect = bodyEl.querySelector('[data-lni-select="llmReasoningEffort"]');
+      if (effortSelect) {
+        effortSelect.value = next.llmReasoningEffort;
+      }
+      refreshSummaryCard();
       showToast(`已切换分镜导演：${preset?.label || id}`, 'ok');
     });
   });
