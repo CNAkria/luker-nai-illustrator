@@ -516,36 +516,56 @@ export async function requestDirectorLlm({
   }
   effortAttempts.push(null);
 
+  const modelCandidates = [model];
+  if (runtime.fallbackModel && runtime.fallbackModel !== model) {
+    modelCandidates.push(runtime.fallbackModel);
+  }
+
   let lastError = null;
-  for (let i = 0; i < effortAttempts.length; i += 1) {
-    const effort = effortAttempts[i];
-    const payload = {
-      model,
-      messages,
-      stream: true,
-      temperature: 0.7,
-      max_tokens: 8192,
-    };
-    if (effort) {
-      payload.reasoning_effort = effort;
-    }
+  for (let mIdx = 0; mIdx < modelCandidates.length; mIdx += 1) {
+    const candidateModel = modelCandidates[mIdx];
+    for (let i = 0; i < effortAttempts.length; i += 1) {
+      const effort = effortAttempts[i];
+      const payload = {
+        model: candidateModel,
+        messages,
+        stream: true,
+        temperature: 0.7,
+      };
+      if (effort) {
+        payload.reasoning_effort = effort;
+      }
 
-    const res = await fetchImpl(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(payload),
-    });
+      const res = await fetchImpl(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      });
 
-    if (res.ok) {
-      return readChatCompletionResponse(res);
-    }
+      if (res.ok) {
+        const textOut = await readChatCompletionResponse(res);
+        if (String(textOut || '').trim().length > 0) {
+          return textOut;
+        }
+        lastError = new Error('分镜模型返回内容为空');
+        if (i < effortAttempts.length - 1 || mIdx < modelCandidates.length - 1) {
+          continue;
+        }
+        throw lastError;
+      }
 
-    const errText = await res.text().catch(() => '');
-    lastError = new Error(`导演模型接口返回 HTTP ${res.status}${errText ? `: ${errText.slice(0, 160)}` : ''}`);
-    if (res.status === 400 && i < effortAttempts.length - 1) {
-      continue;
+      const errText = await res.text().catch(() => '');
+      lastError = new Error(
+        `导演模型接口返回 HTTP ${res.status}${errText ? `: ${errText.slice(0, 160)}` : ''}`
+      );
+      if ((res.status === 404 || /model/i.test(errText)) && mIdx < modelCandidates.length - 1) {
+        break;
+      }
+      if (res.status === 400 && i < effortAttempts.length - 1) {
+        continue;
+      }
+      throw lastError;
     }
-    throw lastError;
   }
 
   throw lastError || new Error('导演模型请求失败');
