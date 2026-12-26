@@ -15,7 +15,7 @@ import {
 import { extractCharacterAnchorsViaLlm, fetchAvailableLlmModels } from './director.js';
 import { openFloatingViewer } from './floating_viewer.js';
 import { refreshActiveProgressBars, syncAllVisibleFloors } from './floor_renderer.js';
-import { fetchNaiQuota, getCachedQuota } from './nai_client.js';
+import { fetchNaiQuota, getCachedQuota, sanitizeNaiWeightColons } from './nai_client.js';
 import { extractStyleCardFromNaiPng } from './zip_png.js';
 
 let overlayEl = null;
@@ -25,6 +25,134 @@ let activeStyleCategory = 'all';
 let editingCustomStyle = null;
 let cachedLlmModels = [];
 let galleryOpener = null;
+
+// Built-in external string vault (1837 offline strings) — strictly lazy-loaded on click.
+const EXT_VAULT_PAGE_SIZE = 30;
+const EXT_VAULT_DEFAULT_SOURCES = [
+  { id: 'all', label: '全部串库' },
+  { id: 'qtc_comm', label: 'QTC共创广场' },
+  { id: 'vault', label: 'PromptVault' },
+  { id: 'mengshen', label: '梦神R18' },
+  { id: 'qtc_pack45', label: 'QTC4.5精选' },
+  { id: 'qtc_pack5', label: 'QTC5.0精选' },
+  { id: 'qtc_enter', label: 'QTC法典' },
+  { id: 'qtc_comp', label: '构图光影' },
+];
+let extVaultViewOpen = false;
+let extVaultData = null;
+let extVaultLoading = false;
+let extVaultError = '';
+let extVaultQuery = '';
+let extVaultEngine = 'all';
+let extVaultSource = 'all';
+let extVaultPage = 1;
+let extVaultSearchIndex = null;
+
+export function getExternalVaultStateForTest() {
+  return {
+    loaded: Boolean(extVaultData),
+    loading: extVaultLoading,
+    viewOpen: extVaultViewOpen,
+    total: extVaultData?.items?.length || 0,
+    query: extVaultQuery,
+    engine: extVaultEngine,
+    source: extVaultSource,
+    page: extVaultPage,
+  };
+}
+
+export function resetExternalVaultCacheForTest() {
+  extVaultViewOpen = false;
+  extVaultData = null;
+  extVaultLoading = false;
+  extVaultError = '';
+  extVaultQuery = '';
+  extVaultEngine = 'all';
+  extVaultSource = 'all';
+  extVaultPage = 1;
+  extVaultSearchIndex = null;
+}
+
+export async function loadExternalStringVault(fetchImpl = globalThis.fetch) {
+  if (extVaultData) return extVaultData;
+  const url = new URL('./data/external_string_vault.json', import.meta.url);
+  const res = await fetchImpl(url);
+  if (!res || !res.ok) {
+    throw new Error(`读取离线串站库失败 (HTTP ${res?.status ?? 'ERR'})`);
+  }
+  const data = await res.json();
+  if (!data || !Array.isArray(data.items)) {
+    throw new Error('离线串站库数据格式无效');
+  }
+  extVaultData = data;
+  extVaultSearchIndex = new WeakMap();
+  return extVaultData;
+}
+
+function getExtItemSearchText(item) {
+  if (extVaultSearchIndex?.has(item)) return extVaultSearchIndex.get(item);
+  const text = [item.title, item.prefix, item.note, item.author, item.srcLabel]
+    .filter(Boolean)
+    .join('\n')
+    .toLowerCase();
+  extVaultSearchIndex?.set(item, text);
+  return text;
+}
+
+export function filterExternalVaultItems(data, { query = '', engine = 'all', source = 'all' } = {}) {
+  const items = Array.isArray(data?.items) ? data.items : [];
+  const terms = String(query || '')
+    .trim()
+    .toLowerCase()
+    .split(/[\s,，]+/)
+    .filter(Boolean);
+  return items.filter((item) => {
+    if (engine !== 'all' && item.engine !== engine) return false;
+    if (source !== 'all' && item.src !== source) return false;
+    if (terms.length > 0) {
+      const hay = getExtItemSearchText(item);
+      if (!terms.every((t) => hay.includes(t))) return false;
+    }
+    return true;
+  });
+}
+
+export function buildStyleCardFromExternalItem(item, vaultData) {
+  const engine = item?.engine === 'v5' ? 'v5' : 'v45';
+  const model = engine === 'v5' ? 'nai-diffusion-5-full' : 'nai-diffusion-4-5-full';
+  const ucTable = Array.isArray(vaultData?.ucTable) ? vaultData.ucTable : [];
+  const rawUc = ucTable[item?.ucIdx] || ucTable[0] || '';
+  const cleanTitle = String(item?.title || '外接串画风').replace(/[！!]+/g, '').trim() || '外接串画风';
+  const cleanAuthor = String(item?.author || '').replace(/[！!]+/g, '').trim();
+  const cleanNote = String(item?.note || '').replace(/[！!]+/g, '').trim();
+  const srcLabel = String(item?.srcLabel || '外接串库').replace(/[！!]+/g, '').trim();
+  const descParts = [`[${srcLabel}]`];
+  if (cleanAuthor) descParts.push(`作者: ${cleanAuthor}`);
+  if (cleanNote) descParts.push(cleanNote);
+  if (descParts.length === 1) descParts.push('导入自内置离线外接串站库');
+
+  return {
+    id: `ext_${String(item?.id || Date.now()).replace(/[^A-Za-z0-9_-]+/g, '_')}`,
+    name: cleanTitle,
+    category: 'custom',
+    badge: `${srcLabel} · ${engine === 'v5' ? 'V5' : 'V4.5'}`,
+    engine,
+    model,
+    pairedFallbackId: 'takaki-v45-gloss',
+    description: descParts.join(' · '),
+    prefixPrompt: sanitizeNaiWeightColons(String(item?.prefix || '').trim()),
+    suffixPrompt: 'very aesthetic, masterpiece, no text',
+    negativePrompt: sanitizeNaiWeightColons(String(rawUc).trim()),
+    params: {
+      steps: 28,
+      scale: engine === 'v5' ? 5.5 : 6.0,
+      cfgRescale: engine === 'v5' ? 0.18 : 0.25,
+      sampler: 'k_euler_ancestral',
+      scheduler: 'karras',
+      variety: false,
+    },
+  };
+}
 
 export function setGalleryOpener(fn) {
   galleryOpener = typeof fn === 'function' ? fn : null;
@@ -447,7 +575,187 @@ function createPngPreviewDataUrl(arrayBuffer) {
   });
 }
 
+function renderExtVaultResultsHtml(activeStyleId = '') {
+  if (extVaultLoading) {
+    return `
+      <div class="lni-ext-state-box">
+        <div class="lni-ext-skeleton-row"></div>
+        <div class="lni-ext-skeleton-row is-short"></div>
+        <div class="lni-ext-state-title">正在读取离线串站库...</div>
+        <div class="lni-ext-state-sub">仅首次展开按需加载本地缓存，不占用插件启动内存</div>
+      </div>
+    `;
+  }
+  if (extVaultError) {
+    return `
+      <div class="lni-ext-state-box is-error">
+        <i class="fa-solid fa-triangle-exclamation lni-ext-state-icon"></i>
+        <div class="lni-ext-state-title">离线串站库读取异常</div>
+        <div class="lni-ext-state-sub">${escapeHtml(extVaultError)}</div>
+        <button type="button" class="lni-btn lni-btn-primary lni-ext-retry-btn" id="lni-ext-retry-btn">
+          <i class="fa-solid fa-rotate-right"></i>
+          <span>重新加载</span>
+        </button>
+      </div>
+    `;
+  }
+  if (!extVaultData) {
+    return `
+      <div class="lni-ext-state-box">
+        <div class="lni-ext-state-title">正在准备离线串站库...</div>
+      </div>
+    `;
+  }
+
+  const matched = filterExternalVaultItems(extVaultData, {
+    query: extVaultQuery,
+    engine: extVaultEngine,
+    source: extVaultSource,
+  });
+  const total = matched.length;
+  const totalPages = Math.max(1, Math.ceil(total / EXT_VAULT_PAGE_SIZE));
+  if (extVaultPage > totalPages) extVaultPage = totalPages;
+  if (extVaultPage < 1) extVaultPage = 1;
+
+  if (total === 0) {
+    return `
+      <div class="lni-ext-state-box">
+        <i class="fa-solid fa-magnifying-glass lni-ext-state-icon"></i>
+        <div class="lni-ext-state-title">未匹配到相关画风串，可尝试搜索英文画师名或切换来源分类</div>
+        <button type="button" class="lni-btn lni-ext-reset-btn" id="lni-ext-reset-filter-btn">
+          <i class="fa-solid fa-filter-circle-xmark"></i>
+          <span>重置筛选条件</span>
+        </button>
+      </div>
+    `;
+  }
+
+  const start = (extVaultPage - 1) * EXT_VAULT_PAGE_SIZE;
+  const slice = matched.slice(start, start + EXT_VAULT_PAGE_SIZE);
+
+  return `
+    <div class="lni-ext-list">
+      ${slice
+        .map((item) => {
+          const isV5 = item.engine === 'v5';
+          const extStyleId = `ext_${String(item.id || '').replace(/[^A-Za-z0-9_-]+/g, '_')}`;
+          const isCurrentActive = Boolean(activeStyleId && activeStyleId === extStyleId);
+          const cleanTitle = String(item.title || '未命名画风串').replace(/[！!]+/g, '');
+          const cleanNote = String(item.note || '').replace(/[！!]+/g, '').trim();
+          const cleanAuthor = String(item.author || '').replace(/[！!]+/g, '').trim();
+          const previewRaw = String(item.prefix || '').replace(/\s+/g, ' ').trim();
+          const previewText = previewRaw.length > 120 ? `${previewRaw.slice(0, 120)}...` : previewRaw;
+          return `
+          <div class="lni-ext-card ${isCurrentActive ? 'is-active' : ''}" data-ext-id="${escapeHtml(item.id)}">
+            <div class="lni-ext-card-top">
+              <div class="lni-ext-card-title-block">
+                <div class="lni-ext-card-title">${escapeHtml(cleanTitle)}</div>
+                <div class="lni-ext-card-badges">
+                  <span class="lni-engine-badge ${isV5 ? 'is-v5' : 'is-v45'}">${isV5 ? 'V5' : 'V4.5'}</span>
+                  <span class="lni-ext-src-tag">${escapeHtml(item.srcLabel || '外接串')}</span>
+                  ${item.nsfw ? '<span class="lni-ext-nsfw-tag">R18</span>' : ''}
+                  ${cleanAuthor ? `<span class="lni-ext-author">${escapeHtml(cleanAuthor)}</span>` : ''}
+                </div>
+              </div>
+            </div>
+            ${cleanNote ? `<div class="lni-ext-card-note">${escapeHtml(cleanNote)}</div>` : ''}
+            <div class="lni-ext-card-preview">${escapeHtml(previewText)}</div>
+            <div class="lni-ext-card-actions">
+              <button type="button" class="lni-ext-act-btn is-secondary" data-lni-ext-edit="${escapeHtml(item.id)}">
+                <i class="fa-solid fa-pen"></i>
+                <span>编辑后存</span>
+              </button>
+              <button type="button" class="lni-ext-act-btn is-primary" data-lni-ext-apply="${escapeHtml(item.id)}">
+                <i class="fa-solid ${isCurrentActive ? 'fa-check' : 'fa-bolt'}"></i>
+                <span>${isCurrentActive ? '已启用' : '一键启用'}</span>
+              </button>
+            </div>
+          </div>`;
+        })
+        .join('')}
+    </div>
+    <div class="lni-ext-pager">
+      <button type="button" class="lni-ext-pager-btn" data-lni-ext-page="prev" ${extVaultPage <= 1 ? 'disabled' : ''}>
+        <i class="fa-solid fa-chevron-left"></i>
+        <span>上一页</span>
+      </button>
+      <span class="lni-ext-pager-info">第 ${extVaultPage} / ${totalPages} 页 · 共 ${total} 条</span>
+      <button type="button" class="lni-ext-pager-btn" data-lni-ext-page="next" ${extVaultPage >= totalPages ? 'disabled' : ''}>
+        <span>下一页</span>
+        <i class="fa-solid fa-chevron-right"></i>
+      </button>
+    </div>
+  `;
+}
+
+function getExtVaultCountLabel() {
+  if (extVaultLoading) return '读取中...';
+  if (!extVaultData) return '1837 套';
+  const matched = filterExternalVaultItems(extVaultData, {
+    query: extVaultQuery,
+    engine: extVaultEngine,
+    source: extVaultSource,
+  });
+  return `${matched.length} / ${extVaultData.total || extVaultData.items.length} 套`;
+}
+
+function renderExternalVaultView(settings) {
+  const sources = Array.isArray(extVaultData?.sources) && extVaultData.sources.length > 0
+    ? extVaultData.sources
+    : EXT_VAULT_DEFAULT_SOURCES;
+
+  return `
+    <div class="lni-ext-top-nav">
+      <button type="button" class="lni-ext-back-btn" id="lni-close-ext-vault-btn">
+        <i class="fa-solid fa-arrow-left"></i>
+        <span>返回已存画风列表</span>
+      </button>
+      <span class="lni-mini-badge" id="lni-ext-count-badge">${escapeHtml(getExtVaultCountLabel())}</span>
+    </div>
+
+    <div class="lni-ext-sticky-bar">
+      <div class="lni-ext-search-wrap">
+        <i class="fa-solid fa-magnifying-glass lni-ext-search-icon" aria-hidden="true"></i>
+        <input
+          type="text"
+          class="lni-input lni-ext-search-input"
+          id="lni-ext-search-input"
+          value="${escapeHtml(extVaultQuery)}"
+          placeholder="搜索标题、artist:画师、标签或备注 (如 terasu / 水彩 / 厚涂)"
+          autocomplete="off"
+        />
+        <button type="button" class="lni-ext-clear-btn" id="lni-ext-search-clear" ${extVaultQuery ? '' : 'hidden'} aria-label="清空搜索">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+
+      <div class="lni-ext-engine-row">
+        <button type="button" class="lni-ext-eng-pill ${extVaultEngine === 'all' ? 'is-active' : ''}" data-lni-ext-engine="all">全部引擎</button>
+        <button type="button" class="lni-ext-eng-pill ${extVaultEngine === 'v45' ? 'is-active' : ''}" data-lni-ext-engine="v45">V4.5</button>
+        <button type="button" class="lni-ext-eng-pill ${extVaultEngine === 'v5' ? 'is-active' : ''}" data-lni-ext-engine="v5">V5</button>
+      </div>
+
+      <div class="lni-ext-source-strip" role="tablist" aria-label="串站来源筛选">
+        ${sources
+          .map(
+            (src) =>
+              `<button type="button" class="lni-ext-src-pill ${extVaultSource === src.id ? 'is-active' : ''}" data-lni-ext-source="${escapeHtml(src.id)}">${escapeHtml(src.label)}</button>`
+          )
+          .join('')}
+      </div>
+    </div>
+
+    <div id="lni-ext-results-region">
+      ${renderExtVaultResultsHtml(settings?.activeStyleId || '')}
+    </div>
+  `;
+}
+
 function renderStylesTab(settings) {
+  if (extVaultViewOpen) {
+    return renderExternalVaultView(settings);
+  }
+
   const allStyles = getAllStyles(settings);
   const filtered = allStyles.filter((s) =>
     activeStyleCategory === 'all' ? true : s.category === activeStyleCategory
@@ -456,18 +764,22 @@ function renderStylesTab(settings) {
   return `
     <div class="lni-card">
       <div class="lni-card-title"><span>画风导入与新建</span></div>
-      <div class="lni-btn-row">
+      <div class="lni-btn-row lni-style-entry-row">
         <button type="button" class="lni-btn lni-btn-primary" id="lni-import-png-btn">
           <i class="fa-solid fa-file-import"></i>
-          <span>从 NAI 原图吸取画风</span>
+          <span>从 NAI 原图吸取</span>
         </button>
         <button type="button" class="lni-btn" id="lni-new-style-btn">
           <i class="fa-solid fa-plus"></i>
           <span>新建画风卡</span>
         </button>
+        <button type="button" class="lni-btn lni-btn-accent-soft lni-btn-full" id="lni-open-ext-vault-btn">
+          <i class="fa-solid fa-book-bookmark"></i>
+          <span>内置外接串站库 (1837)</span>
+        </button>
         <input type="file" id="lni-png-file-input" accept="image/png" hidden />
       </div>
-      <div class="lni-card-hint">支持直接读取手机相册中的 NovelAI 原图 PNG 元数据，自动剥离具体人物剧情词，只吸取画师骨架与采样参数。</div>
+      <div class="lni-card-hint">支持读取手机相册中的 NovelAI 原图 PNG 元数据，或按需浏览 1837 套离线外接成品画风串。</div>
     </div>
 
     ${editingCustomStyle ? renderCustomStyleEditorForm(editingCustomStyle) : ''}
@@ -793,6 +1105,154 @@ function bindBodyEvents(bodyEl) {
     bodyEl.querySelector('#lni-png-file-input')?.click();
   });
 
+  const triggerLazyLoadVault = async () => {
+    if (extVaultData || extVaultLoading) return;
+    extVaultLoading = true;
+    extVaultError = '';
+    renderWorkbenchContent({ resetScroll: false });
+    try {
+      await loadExternalStringVault();
+    } catch (err) {
+      extVaultError = err?.message || '无法读取离线串站库文件';
+    } finally {
+      extVaultLoading = false;
+      if (extVaultViewOpen && activeTab === 'styles') {
+        renderWorkbenchContent({ resetScroll: false });
+      }
+    }
+  };
+
+  bodyEl.querySelector('#lni-open-ext-vault-btn')?.addEventListener('click', () => {
+    extVaultViewOpen = true;
+    extVaultPage = 1;
+    renderWorkbenchContent({ resetScroll: true });
+    if (!extVaultData && !extVaultLoading) {
+      void triggerLazyLoadVault();
+    }
+  });
+
+  bodyEl.querySelector('#lni-close-ext-vault-btn')?.addEventListener('click', () => {
+    extVaultViewOpen = false;
+    renderWorkbenchContent({ resetScroll: true });
+  });
+
+  const bindExtVaultResultEvents = (regionEl) => {
+    if (!regionEl) return;
+
+    regionEl.querySelector('#lni-ext-retry-btn')?.addEventListener('click', () => {
+      extVaultError = '';
+      void triggerLazyLoadVault();
+    });
+
+    regionEl.querySelector('#lni-ext-reset-filter-btn')?.addEventListener('click', () => {
+      extVaultQuery = '';
+      extVaultEngine = 'all';
+      extVaultSource = 'all';
+      extVaultPage = 1;
+      renderWorkbenchContent({ resetScroll: true });
+    });
+
+    regionEl.querySelectorAll('[data-lni-ext-page]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const dir = btn.getAttribute('data-lni-ext-page');
+        extVaultPage += dir === 'prev' ? -1 : 1;
+        if (extVaultPage < 1) extVaultPage = 1;
+        patchExtVaultResultsDom(bodyEl, { scrollTop: true });
+      });
+    });
+
+    regionEl.querySelectorAll('[data-lni-ext-apply]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-lni-ext-apply');
+        const item = extVaultData?.items?.find((x) => x.id === id);
+        if (!item) return;
+        const card = buildStyleCardFromExternalItem(item, extVaultData);
+        const settings = getSettings();
+        const list = [...(settings.customStyles || [])];
+        const existIdx = list.findIndex((s) => s.id === card.id);
+        if (existIdx >= 0) {
+          list[existIdx] = card;
+        } else {
+          list.unshift(card);
+        }
+        const updated = updateSettings({ customStyles: list, activeStyleId: card.id });
+        updateWorkbenchHeader(updated);
+        refreshSummaryCard();
+        patchExtVaultResultsDom(bodyEl, { scrollTop: false });
+        showToast(`已导入并启用画风：${card.name}`, 'ok');
+      });
+    });
+
+    regionEl.querySelectorAll('[data-lni-ext-edit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-lni-ext-edit');
+        const item = extVaultData?.items?.find((x) => x.id === id);
+        if (!item) return;
+        const draft = buildStyleCardFromExternalItem(item, extVaultData);
+        editingCustomStyle = { ...draft, isNew: true };
+        extVaultViewOpen = false;
+        activeStyleCategory = 'custom';
+        renderWorkbenchContent({ resetScroll: true });
+      });
+    });
+  };
+
+  const patchExtVaultResultsDom = (hostBody, { scrollTop = false } = {}) => {
+    const regionEl = hostBody.querySelector('#lni-ext-results-region');
+    if (!regionEl) return;
+    regionEl.innerHTML = renderExtVaultResultsHtml(getSettings().activeStyleId || '');
+    bindExtVaultResultEvents(regionEl);
+    const badge = hostBody.querySelector('#lni-ext-count-badge');
+    if (badge) badge.textContent = getExtVaultCountLabel();
+    const clearBtn = hostBody.querySelector('#lni-ext-search-clear');
+    if (clearBtn) clearBtn.hidden = !extVaultQuery;
+    if (scrollTop) hostBody.scrollTop = 0;
+  };
+
+  const extResultsRegion = bodyEl.querySelector('#lni-ext-results-region');
+  if (extResultsRegion) {
+    bindExtVaultResultEvents(extResultsRegion);
+  }
+
+  bodyEl.querySelector('#lni-ext-search-input')?.addEventListener('input', (e) => {
+    extVaultQuery = String(e.target?.value || '');
+    extVaultPage = 1;
+    patchExtVaultResultsDom(bodyEl, { scrollTop: false });
+  });
+
+  bodyEl.querySelector('#lni-ext-search-clear')?.addEventListener('click', () => {
+    extVaultQuery = '';
+    extVaultPage = 1;
+    const input = bodyEl.querySelector('#lni-ext-search-input');
+    if (input) {
+      input.value = '';
+      input.focus?.();
+    }
+    patchExtVaultResultsDom(bodyEl, { scrollTop: false });
+  });
+
+  bodyEl.querySelectorAll('[data-lni-ext-engine]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      extVaultEngine = btn.getAttribute('data-lni-ext-engine') || 'all';
+      extVaultPage = 1;
+      bodyEl.querySelectorAll('[data-lni-ext-engine]').forEach((peer) => {
+        peer.classList.toggle('is-active', peer.getAttribute('data-lni-ext-engine') === extVaultEngine);
+      });
+      patchExtVaultResultsDom(bodyEl, { scrollTop: true });
+    });
+  });
+
+  bodyEl.querySelectorAll('[data-lni-ext-source]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      extVaultSource = btn.getAttribute('data-lni-ext-source') || 'all';
+      extVaultPage = 1;
+      bodyEl.querySelectorAll('[data-lni-ext-source]').forEach((peer) => {
+        peer.classList.toggle('is-active', peer.getAttribute('data-lni-ext-source') === extVaultSource);
+      });
+      patchExtVaultResultsDom(bodyEl, { scrollTop: true });
+    });
+  });
+
   bodyEl.querySelector('#lni-png-file-input')?.addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -853,9 +1313,9 @@ function bindBodyEvents(bodyEl) {
       engine,
       model: engine === 'v5' ? 'nai-diffusion-5-full' : 'nai-diffusion-4-5-full',
       badge: engine === 'v5' ? '自定义 · V5' : '自定义 · V4.5',
-      prefixPrompt,
-      suffixPrompt,
-      negativePrompt,
+      prefixPrompt: sanitizeNaiWeightColons(prefixPrompt),
+      suffixPrompt: sanitizeNaiWeightColons(suffixPrompt),
+      negativePrompt: sanitizeNaiWeightColons(negativePrompt),
     };
     delete finalized.isNew;
 
@@ -1089,6 +1549,7 @@ export function closeWorkbenchDrawer() {
   if (!overlayEl) return;
   overlayEl.hidden = true;
   editingCustomStyle = null;
+  extVaultViewOpen = false;
   refreshSummaryCard();
 }
 

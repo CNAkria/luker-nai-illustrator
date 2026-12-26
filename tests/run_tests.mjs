@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   BUILTIN_STYLES,
+  BUNDLED_PREVIEW_STYLE_IDS,
   DEFAULT_SETTINGS,
   DIRECTOR_PRESETS,
   findStyleById,
@@ -30,6 +31,7 @@ import {
   enforceZeroAnlasParameters,
   generateIllustrationWithNai,
   resolveEffectiveStyleForGeneration,
+  sanitizeNaiWeightColons,
 } from '../src/nai_client.js';
 import {
   clearWorldbookAnchorCache,
@@ -58,9 +60,14 @@ import {
   syncFloorButton,
 } from '../src/floor_renderer.js';
 import {
+  buildStyleCardFromExternalItem,
+  filterExternalVaultItems,
+  getExternalVaultStateForTest,
+  loadExternalStringVault,
   mountExtensionSettingsSummary,
   openWorkbenchDrawer,
   renderWorkbenchContent,
+  resetExternalVaultCacheForTest,
 } from '../src/ui_drawer.js';
 import {
   extractFirstPngFromZipOrRaw,
@@ -231,10 +238,17 @@ async function runAllTests() {
     }
   }
 
-  console.log('[2/15] Built-in 16 style presets & V4.5 fallback pairing...');
-  assert.equal(BUILTIN_STYLES.length, 16);
+  console.log('[2/16] Built-in 54 style presets (16 original + 38 zero-Anlas) & V4.5 fallback pairing...');
+  assert.equal(BUILTIN_STYLES.length, 54);
+  assert.equal(BUILTIN_STYLES[0].id, 'takaki-v5-porcelain');
+  assert.equal(BUILTIN_STYLES[1].id, 'takaki-v45-gloss');
   assert.equal(DIRECTOR_PRESETS.length, 5);
+  const seenStyleIds = new Set();
+  const validCategories = new Set(['erotic', 'illust', 'cinema']);
   for (const style of BUILTIN_STYLES) {
+    assert.equal(seenStyleIds.has(style.id), false, `Duplicate style id: ${style.id}`);
+    seenStyleIds.add(style.id);
+    assert.equal(validCategories.has(style.category), true, `Style ${style.id} invalid category: ${style.category}`);
     assert.ok(style.params.steps <= 28, `Style ${style.id} exceeds 28 free steps`);
     const paired = findStyleById(style.pairedFallbackId, DEFAULT_SETTINGS);
     assert.ok(paired, `Style ${style.id} missing pairedFallbackId ${style.pairedFallbackId}`);
@@ -355,12 +369,12 @@ async function runAllTests() {
   const sseOut = parseSsePayload(mockSse);
   assert.deepEqual(JSON.parse(sseOut), { shots: [{ shotIndex: 1, scenePrompt: '1girl' }] });
 
-  console.log('[8/15] v1.3.1 manifest branding, settings defaults & hydrateSettings boundary fallback...');
+  console.log('[8/16] v1.4.0 manifest branding, settings defaults & hydrateSettings boundary fallback...');
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'manifest.json'), 'utf8'));
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   assert.equal(manifest.display_name, '🎨 CN的文生图插件');
-  assert.equal(manifest.version, '1.3.1');
-  assert.equal(pkg.version, '1.3.1');
+  assert.equal(manifest.version, '1.4.0');
+  assert.equal(pkg.version, '1.4.0');
 
   assert.equal(DEFAULT_SETTINGS.cardGlassStyle, 'frost_a');
   assert.equal(DEFAULT_SETTINGS.showCardEngineToggle, false);
@@ -1198,13 +1212,17 @@ async function runAllTests() {
 
     for (const s of BUILTIN_STYLES) {
       const pUrl = resolveStylePreviewUrl(s);
-      assert.equal(pUrl.endsWith(`${s.id}.webp`), true, `Preview URL for ${s.id} must end with ${s.id}.webp`);
-      const webpFile = path.join(ROOT_DIR, 'assets', 'style-previews', `${s.id}.webp`);
-      assert.equal(fs.existsSync(webpFile), true, `Missing style preview WebP asset: ${s.id}.webp`);
-      const webpBuf = fs.readFileSync(webpFile);
-      assert.ok(webpBuf.length > 10000, `Style preview WebP too small for ${s.id}`);
-      assert.equal(webpBuf.subarray(0, 4).toString('ascii'), 'RIFF');
-      assert.equal(webpBuf.subarray(8, 12).toString('ascii'), 'WEBP');
+      if (BUNDLED_PREVIEW_STYLE_IDS.has(s.id)) {
+        assert.equal(pUrl.endsWith(`${s.id}.webp`), true, `Preview URL for ${s.id} must end with ${s.id}.webp`);
+        const webpFile = path.join(ROOT_DIR, 'assets', 'style-previews', `${s.id}.webp`);
+        assert.equal(fs.existsSync(webpFile), true, `Missing style preview WebP asset: ${s.id}.webp`);
+        const webpBuf = fs.readFileSync(webpFile);
+        assert.ok(webpBuf.length > 10000, `Style preview WebP too small for ${s.id}`);
+        assert.equal(webpBuf.subarray(0, 4).toString('ascii'), 'RIFF');
+        assert.equal(webpBuf.subarray(8, 12).toString('ascii'), 'WEBP');
+      } else {
+        assert.equal(pUrl, '', `Style ${s.id} without bundled preview must return empty string`);
+      }
     }
     assert.equal(resolveStylePreviewUrl({ id: 'custom_1', previewDataUrl: 'data:image/webp;base64,AAAA' }), 'data:image/webp;base64,AAAA');
     assert.equal(resolveStylePreviewUrl({ id: 'custom_2' }), '');
@@ -1576,6 +1594,107 @@ async function runAllTests() {
         assert.equal(fullText.includes('\uff01'), false, `${mode} prompt must not contain full-width exclamation mark`);
       }
     }
+
+    console.log('[16/16] v1.4.0 sanitizeNaiWeightColons, PNG extraction sanitizer & lazy 1837 external string vault...');
+    // 1) sanitizeNaiWeightColons fixes numeric-tail :: while preserving negative opening weights
+    const dirtyWeightStr =
+      '2::artist:bm94199::, 1.5::artist:pigeon666::, 1.4::artist:ldz-626::, 0.8::artist:toi8::, 1.2::year 2025::, 0.22::artist:dang0_23::, -3::artist collaboration::, -4::bad quality::, -0.5::flat_color::';
+    const cleanedWeightStr = sanitizeNaiWeightColons(dirtyWeightStr);
+    assert.equal(cleanedWeightStr.includes('2::artist:bm94199 ::'), true);
+    assert.equal(cleanedWeightStr.includes('1.5::artist:pigeon666 ::'), true);
+    assert.equal(cleanedWeightStr.includes('1.4::artist:ldz-626 ::'), true);
+    assert.equal(cleanedWeightStr.includes('0.8::artist:toi8 ::'), true);
+    assert.equal(cleanedWeightStr.includes('1.2::year 2025 ::'), true);
+    assert.equal(cleanedWeightStr.includes('0.22::artist:dang0_23 ::'), true);
+    assert.equal(cleanedWeightStr.includes(', -3::artist collaboration::'), true, 'Must keep comma negative weight');
+    assert.equal(cleanedWeightStr.includes(', -4::bad quality::'), true, 'Must keep negative weight -4::');
+    assert.equal(cleanedWeightStr.includes(', -0.5::flat_color::'), true, 'Must keep decimal negative weight');
+    assert.equal(sanitizeNaiWeightColons('-4::artist collaboration::'), '-4::artist collaboration::');
+    assert.equal(sanitizeNaiWeightColons(cleanedWeightStr), cleanedWeightStr, 'Must be idempotent');
+
+    // assembleNaiPrompts applies sanitizer automatically
+    const assembledSanitized = assembleNaiPrompts({
+      effectiveStyle: {
+        ...v45Style,
+        prefixPrompt: '2::artist:bm94199::, 1.5::artist:pigeon666::, -3::artist collaboration::',
+        negativePrompt: '1.2::artist:toi8::, -1::simple face::',
+      },
+      scenePrompt: '1girl, 1.2::year 2025::',
+      settings: { ...DEFAULT_SETTINGS, promptAssemblyMode: 'classic', enhanceCharacterAndPurify: false },
+    });
+    assert.equal(assembledSanitized.fullPrompt.includes('artist:bm94199 ::'), true);
+    assert.equal(assembledSanitized.fullPrompt.includes('artist:pigeon666 ::'), true);
+    assert.equal(assembledSanitized.fullPrompt.includes('year 2025 ::'), true);
+    assert.equal(assembledSanitized.fullPrompt.includes('-3::artist collaboration::'), true);
+    assert.equal(assembledSanitized.fullUc.includes('artist:toi8 ::'), true);
+    assert.equal(assembledSanitized.fullUc.includes('-1::simple face::'), true);
+
+    // extractStyleCardFromNaiPng also sanitizes numeric-tail :: in prefix / suffix / uc
+    const dirtyPngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const dirtyIhdr = Buffer.alloc(13);
+    dirtyIhdr.writeUInt32BE(832, 0);
+    dirtyIhdr.writeUInt32BE(1216, 4);
+    dirtyIhdr[8] = 8;
+    dirtyIhdr[9] = 6;
+    const dirtyComment = JSON.stringify({
+      prompt: '2::artist:bm94199::, 1.4::artist:ldz-626::, -3::artist collaboration::, 1.2::year 2025::, 1girl, silver hair, no text',
+      uc: '1.5::artist:pigeon666::, -2::lowres::',
+      steps: 28,
+      scale: 6.0,
+    });
+    const dirtyPngBuf = Buffer.concat([
+      dirtyPngSig,
+      makePngChunk('IHDR', dirtyIhdr),
+      makePngChunk('tEXt', Buffer.concat([Buffer.from('Comment\0', 'latin1'), Buffer.from(dirtyComment, 'utf8')])),
+      makePngChunk('tEXt', Buffer.concat([Buffer.from('Source\0', 'latin1'), Buffer.from('NovelAI Diffusion V4.5', 'latin1')])),
+      makePngChunk('IEND', Buffer.alloc(0)),
+    ]);
+    const dirtyExtracted = await extractStyleCardFromNaiPng(
+      dirtyPngBuf.buffer.slice(dirtyPngBuf.byteOffset, dirtyPngBuf.byteOffset + dirtyPngBuf.byteLength),
+      'dirty_colons.png'
+    );
+    assert.equal(dirtyExtracted.prefixPrompt.includes('artist:bm94199 ::'), true);
+    assert.equal(dirtyExtracted.prefixPrompt.includes('artist:ldz-626 ::'), true);
+    assert.equal(dirtyExtracted.prefixPrompt.includes('year 2025 ::'), true);
+    assert.equal(dirtyExtracted.prefixPrompt.includes('-3::artist collaboration::'), true);
+    assert.equal(dirtyExtracted.negativePrompt.includes('artist:pigeon666 ::'), true);
+    assert.equal(dirtyExtracted.negativePrompt.includes('-2::lowres::'), true);
+
+    // 2) External String Vault: strictly lazy-loaded (not loaded on drawer open), filters & card conversion
+    resetExternalVaultCacheForTest();
+    assert.equal(getExternalVaultStateForTest().loaded, false, 'Vault must NOT be preloaded on startup');
+    openWorkbenchDrawer('styles');
+    assert.equal(getExternalVaultStateForTest().loaded, false, 'Vault must NOT load until user clicks button');
+    const stylesFirstScreenHtml = sheetOverlay.querySelector('.lni-sheet-body').innerHTML;
+    assert.equal(stylesFirstScreenHtml.includes('id="lni-open-ext-vault-btn"'), true);
+    assert.equal(stylesFirstScreenHtml.includes('内置外接串站库 (1837)'), true);
+
+    const vaultFileRaw = fs.readFileSync(path.join(ROOT_DIR, 'src/data/external_string_vault.json'), 'utf8');
+    const loadedVault = await loadExternalStringVault(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => JSON.parse(vaultFileRaw),
+    }));
+    assert.equal(loadedVault.total, 1837);
+    assert.equal(loadedVault.items.length, 1837);
+    assert.equal(getExternalVaultStateForTest().loaded, true);
+
+    const v5Only = filterExternalVaultItems(loadedVault, { engine: 'v5' });
+    const v45Only = filterExternalVaultItems(loadedVault, { engine: 'v45' });
+    assert.equal(v5Only.length + v45Only.length, 1837);
+    const terasuHits = filterExternalVaultItems(loadedVault, { query: 'terasu' });
+    assert.ok(terasuHits.length > 0, 'Searching terasu should match external vault entries');
+    const qtcHits = filterExternalVaultItems(loadedVault, { source: 'qtc_comm' });
+    assert.ok(qtcHits.length > 0 && qtcHits.every((x) => x.src === 'qtc_comm'));
+
+    const convertedCard = buildStyleCardFromExternalItem(terasuHits[0], loadedVault);
+    assert.equal(convertedCard.category, 'custom');
+    assert.equal(convertedCard.suffixPrompt, 'very aesthetic, masterpiece, no text');
+    assert.equal(convertedCard.pairedFallbackId, 'takaki-v45-gloss');
+    assert.ok(convertedCard.negativePrompt.length > 0);
+    assert.equal(convertedCard.description.includes('\uff01'), false);
+    assert.equal(convertedCard.description.includes('!'), false);
+    resetExternalVaultCacheForTest();
   } finally {
     if (prevDoc === undefined) delete globalThis.document;
     else globalThis.document = prevDoc;
@@ -1587,7 +1706,7 @@ async function runAllTests() {
     else globalThis.__LUKER_TOP_STATUS_BAR__ = prevBus;
   }
 
-  console.log('\n[ALL 15 TEST SUITES PASSED] Zero errors.');
+  console.log('\n[ALL 16 TEST SUITES PASSED] Zero errors.');
 }
 
 runAllTests().catch((err) => {

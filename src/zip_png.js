@@ -1,4 +1,11 @@
 const PNG_SIGNATURE = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const NUMERIC_TAIL_COLON_RE = /(?:(?<=[A-Za-z_])(-?\d+)|(?<=[A-Za-z0-9_])(-\d+)|(?<=\byear[ _])(\d{4}))::/gi;
+
+export function sanitizeNaiWeightColons(text) {
+  const raw = String(text ?? '');
+  if (!raw || !raw.includes('::')) return raw;
+  return raw.replace(NUMERIC_TAIL_COLON_RE, (match) => `${match.slice(0, -2)} ::`);
+}
 
 export function isPngBytes(bytes) {
   if (!bytes || bytes.length < 8) return false;
@@ -525,9 +532,9 @@ export async function extractStyleCardFromNaiPng(arrayBuffer, fileName = '') {
     model,
     pairedFallbackId: 'takaki-v45-gloss',
     description: `提取自 ${fileName || 'NAI 原图'}，已自动保留画师画质骨架`,
-    prefixPrompt: prefixTokens.join(', '),
-    suffixPrompt: suffixTokens.join(', '),
-    negativePrompt,
+    prefixPrompt: sanitizeNaiWeightColons(prefixTokens.join(', ')),
+    suffixPrompt: sanitizeNaiWeightColons(suffixTokens.join(', ')),
+    negativePrompt: sanitizeNaiWeightColons(negativePrompt),
     rawPrompt,
     params: {
       steps,

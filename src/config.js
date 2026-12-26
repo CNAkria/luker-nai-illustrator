@@ -1,6 +1,6 @@
-import { STYLE_CATEGORIES, BUILTIN_STYLES } from './data/builtin_styles.js';
+import { STYLE_CATEGORIES, BUILTIN_STYLES, BUNDLED_PREVIEW_STYLE_IDS } from './data/builtin_styles.js';
 
-export { STYLE_CATEGORIES, BUILTIN_STYLES };
+export { STYLE_CATEGORIES, BUILTIN_STYLES, BUNDLED_PREVIEW_STYLE_IDS };
 
 export const SETTINGS_KEY = 'luker_nai_illustrator';
 export const EXTRA_KEY = 'luker_nai';
@@ -273,7 +273,7 @@ export function resolveStylePreviewUrl(style) {
   if (typeof style.previewUrl === 'string' && style.previewUrl.trim()) {
     return style.previewUrl.trim();
   }
-  if (BUILTIN_STYLES.some((s) => s.id === style.id)) {
+  if (BUNDLED_PREVIEW_STYLE_IDS.has(style.id)) {
     const u = new URL('../assets/style-previews/' + style.id + '.webp', import.meta.url);
     return u.protocol === 'http:' || u.protocol === 'https:' ? u.pathname : u.href;
   }

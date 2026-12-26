@@ -7,7 +7,14 @@ import {
   sanitizeFolderName,
 } from './config.js';
 import { pruneContradictoryCharNeg } from './director.js';
-import { extractFirstPngFromZipOrRaw, splitTopLevelTags, uint8ToBase64 } from './zip_png.js';
+import {
+  extractFirstPngFromZipOrRaw,
+  sanitizeNaiWeightColons,
+  splitTopLevelTags,
+  uint8ToBase64,
+} from './zip_png.js';
+
+export { sanitizeNaiWeightColons };
 
 const MULTI_GIRL_UC_EXEMPT_TOKENS = new Set([
   '2girls',
@@ -233,6 +240,21 @@ export function assembleNaiPrompts({
         ? `${fullUc}, facial hair, beard, mustache, stubble`
         : 'facial hair, beard, mustache, stubble';
     }
+  }
+
+  fullPrompt = sanitizeNaiWeightColons(fullPrompt);
+  fullUc = sanitizeNaiWeightColons(fullUc);
+  if (charCaptions.length > 0) {
+    charCaptions = charCaptions.map((item) => ({
+      ...item,
+      char_caption: sanitizeNaiWeightColons(item.char_caption),
+    }));
+  }
+  if (charNegativeCaptions.length > 0) {
+    charNegativeCaptions = charNegativeCaptions.map((item) => ({
+      ...item,
+      char_caption: sanitizeNaiWeightColons(item.char_caption),
+    }));
   }
 
   return { fullPrompt, fullUc, charCaptions, charNegativeCaptions };
