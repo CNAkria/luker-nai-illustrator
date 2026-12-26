@@ -96,6 +96,8 @@ export const DEFAULT_SETTINGS = {
   zeroAnlasLock: true,
   orientationMode: 'auto',
   stripNamesakes: true,
+  promptAssemblyMode: 'classic',
+  enhanceCharacterAndPurify: false,
   customStyles: [],
   characterAnchors: {},
 };
@@ -176,6 +178,10 @@ export function hydrateSettings(raw) {
     ? merged.orientationMode
     : 'auto';
   merged.stripNamesakes = merged.stripNamesakes !== false;
+  merged.promptAssemblyMode = ['classic', 'agy_five_slot'].includes(merged.promptAssemblyMode)
+    ? merged.promptAssemblyMode
+    : 'classic';
+  merged.enhanceCharacterAndPurify = Boolean(merged.enhanceCharacterAndPurify);
   merged.customStyles = Array.isArray(merged.customStyles) ? merged.customStyles.filter((s) => s && s.id) : [];
   merged.characterAnchors =
     merged.characterAnchors && typeof merged.characterAnchors === 'object' && !Array.isArray(merged.characterAnchors)

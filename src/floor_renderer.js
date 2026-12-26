@@ -9,6 +9,7 @@ import {
 import { planFloorShots } from './director.js';
 import { openFloatingViewer } from './floating_viewer.js';
 import { generateIllustrationWithNai } from './nai_client.js';
+import { clearTopStatusSlot, setTopStatusSlot } from './top_status_bus.js';
 
 const MAX_HISTORY = 4;
 const busyFloors = new Set();
@@ -19,6 +20,7 @@ const activeProgressByFloor = new Map();
 
 let callbacks = {
   onOpenDrawer: () => {},
+  onOpenGallery: () => {},
   onOpenShotEditor: () => {},
   onToast: () => {},
 };
@@ -135,16 +137,12 @@ function updateFloorButtonVisual(mesEl, mesId) {
   btn.classList.toggle('fa-palette', !isBusy);
   btn.classList.toggle('fa-spinner', isBusy);
   btn.classList.toggle('fa-spin', isBusy);
+  btn.removeAttribute('data-shot-count');
 
-  if (!isBusy && count > 0) {
-    btn.setAttribute('data-shot-count', String(count));
-    btn.title = '一键重抽本楼插图（长按打开工作台）';
-  } else if (isBusy) {
-    btn.removeAttribute('data-shot-count');
+  if (isBusy) {
     btn.title = '正在分镜并生成本楼插图';
   } else {
-    btn.removeAttribute('data-shot-count');
-    btn.title = '🎨 CN的文生图插件（长按打开工作台）';
+    btn.title = '短按重绘整层楼插图（长按打开生图图库）';
   }
 }
 
@@ -189,7 +187,8 @@ export function syncFloorButton(mesEl, mesId) {
       pressTimer = setTimeout(() => {
         longPressed = true;
         pressTimer = null;
-        callbacks.onOpenDrawer?.();
+        const targetId = Number(btn.getAttribute('data-lni-mesid'));
+        callbacks.onOpenGallery?.({ targetMesId: targetId });
       }, 520);
     });
 
@@ -465,7 +464,7 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
-function removeTopProgressBar() {
+function removeLegacyTopProgressBar() {
   if (typeof document === 'undefined') return;
   document.getElementById('lni-top-progress-bar')?.remove();
 }
@@ -476,13 +475,13 @@ function removeAllFloorProgressBars() {
 }
 
 export function refreshActiveProgressBars() {
-  if (typeof document === 'undefined') return;
+  removeLegacyTopProgressBar();
   const settings = getSettings();
   const mode = settings.progressBarMode || 'floor_bottom';
 
   if (mode === 'none' || activeProgressByFloor.size === 0) {
     removeAllFloorProgressBars();
-    removeTopProgressBar();
+    clearTopStatusSlot('nai');
     return;
   }
 
@@ -490,25 +489,20 @@ export function refreshActiveProgressBars() {
     removeAllFloorProgressBars();
     const entries = Array.from(activeProgressByFloor.entries());
     const [mesId, info] = entries[entries.length - 1];
-    let bar = document.getElementById('lni-top-progress-bar');
-    if (!bar) {
-      bar = document.createElement('div');
-      bar.id = 'lni-top-progress-bar';
-      bar.setAttribute('data-lni-ignore', '1');
-      document.body.appendChild(bar);
-    }
-    const topAnchor = document.querySelector('#top-bar, #top-settings-holder');
-    const bottom = topAnchor ? topAnchor.getBoundingClientRect().bottom : 0;
-    if (bottom > 0 && bottom < 120) {
-      bar.style.top = `${Math.round(bottom + 6)}px`;
-    } else {
-      bar.style.top = 'calc(44px + env(safe-area-inset-top, 0px))';
-    }
-    bar.innerHTML = `<div class="lni-progress-left"><i class="fa-solid fa-spinner fa-spin"></i><span class="lni-progress-text">#${mesId} 楼 · ${escapeHtml(info.text)}</span></div><span class="lni-progress-badge">${escapeHtml(info.badge)}</span>`;
+    const badge = String(info?.badge || '处理中');
+    setTopStatusSlot('nai', {
+      order: 1,
+      theme: 'amber',
+      fullText: `#${mesId} 楼 · ${info.text}`,
+      mediumText: `#${mesId} 生图`,
+      compactText: badge === '分镜中' ? `#${mesId}生图 分镜` : `#${mesId}生图 ${badge}`,
+      badge,
+    });
     return;
   }
 
-  removeTopProgressBar();
+  clearTopStatusSlot('nai');
+  if (typeof document === 'undefined') return;
   document.querySelectorAll('#chat .mes[mesid]').forEach((el) => {
     const id = Number(el.getAttribute('mesid'));
     if (!activeProgressByFloor.has(id)) {
@@ -668,6 +662,30 @@ export function startFloorRedrawObserver() {
   chatObserver.observe(chatEl, { childList: true, subtree: true });
 }
 
+export function setShotHistoryIndex(mesId, shotId, historyIndex) {
+  const ctx = getContextSafe();
+  const record = getFloorSwipeRecord(mesId, ctx);
+  if (!record) return false;
+  const shot = record.shots.find((s) => s.id === shotId);
+  if (!shot || !Array.isArray(shot.history) || shot.history.length === 0) return false;
+
+  const targetIdx = Number(historyIndex);
+  if (!Number.isInteger(targetIdx) || targetIdx < 0 || targetIdx >= shot.history.length) return false;
+  const item = shot.history[targetIdx];
+  if (!item) return false;
+
+  shot.activeHistoryIndex = targetIdx;
+  shot.imageUrl = item.imageUrl;
+  shot.engine = item.engine;
+  shot.seed = item.seed;
+  shot.styleId = item.styleId;
+  record.updatedAt = Date.now();
+
+  saveFloorSwipeRecord(mesId, record, ctx);
+  mountFloorIllustrations(mesId);
+  return true;
+}
+
 export function switchShotHistory(mesId, shotId, delta) {
   const ctx = getContextSafe();
   const record = getFloorSwipeRecord(mesId, ctx);
@@ -678,18 +696,7 @@ export function switchShotHistory(mesId, shotId, delta) {
   const total = shot.history.length;
   const current = Number(shot.activeHistoryIndex || 0);
   const nextIdx = (current + delta + total) % total;
-  const item = shot.history[nextIdx];
-  if (!item) return;
-
-  shot.activeHistoryIndex = nextIdx;
-  shot.imageUrl = item.imageUrl;
-  shot.engine = item.engine;
-  shot.seed = item.seed;
-  shot.styleId = item.styleId;
-  record.updatedAt = Date.now();
-
-  saveFloorSwipeRecord(mesId, record, ctx);
-  mountFloorIllustrations(mesId);
+  setShotHistoryIndex(mesId, shotId, nextIdx);
 }
 
 export async function generateForFloor(mesId, { isRedraw = false, customShotCount = null } = {}) {
@@ -714,7 +721,7 @@ export async function generateForFloor(mesId, { isRedraw = false, customShotCoun
   setFloorProgress(idx, `正在由分镜导演规划 ${shotCount} 张画面`, '分镜中');
 
   try {
-    const recentMessages = ctx.chat.slice(Math.max(0, idx - 2), idx);
+    const recentMessages = ctx.chat.slice(Math.max(0, idx - 4), idx);
     const plan = await planFloorShots({
       mesText: info.msg.mes,
       shotCount,
@@ -741,6 +748,8 @@ export async function generateForFloor(mesId, { isRedraw = false, customShotCoun
 
       const generated = await generateIllustrationWithNai({
         scenePrompt: planned.scenePrompt,
+        shot: planned,
+        floorText: info.msg.mes,
         orientation: planned.orientation,
         style: activeStyle,
         settings,
@@ -832,6 +841,8 @@ export async function redrawSingleShot(
   try {
     const generated = await generateIllustrationWithNai({
       scenePrompt: nextPrompt,
+      shot: overridePrompt ? null : shot,
+      floorText: info.msg.mes,
       orientation: nextOrientation,
       style: targetStyle,
       settings: effectiveSettings,

@@ -6,7 +6,155 @@ import {
   normalizeBaseUrl,
   sanitizeFolderName,
 } from './config.js';
-import { extractFirstPngFromZipOrRaw, uint8ToBase64 } from './zip_png.js';
+import { extractFirstPngFromZipOrRaw, splitTopLevelTags, uint8ToBase64 } from './zip_png.js';
+
+const MULTI_GIRL_UC_EXEMPT_TOKENS = new Set([
+  'multiple girls',
+  '3girls',
+  '4girls',
+  '5girls',
+  '6+girls',
+  'extra characters',
+  'other people',
+  'background people',
+]);
+
+function cleanSlot(text, stripOuterWeights = false) {
+  let out = String(text || '')
+    .replace(/[\r\n]+/g, ', ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (stripOuterWeights) {
+    out = out
+      .replace(/[+-]?\d+(?:\.\d+)?::/g, '')
+      .replace(/::/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+  return out.replace(/^[,\s]+|[,\s]+$/g, '').trim();
+}
+
+function injectRatingIntoPrefix(prefixPrompt, ratingTag) {
+  const raw = String(prefixPrompt || '').trim();
+  if (!raw) return ratingTag;
+  if (/\b(?:nsfw|sensual)\b/i.test(raw)) return raw;
+  if (/\byear[ _]2025\b/i.test(raw)) {
+    return raw.replace(/(\byear[ _]2025\b)/i, `$1, ${ratingTag}`);
+  }
+  return `${raw}, ${ratingTag}`;
+}
+
+function stripMultiGirlTagsFromUc(ucText) {
+  const tokens = splitTopLevelTags(ucText);
+  const kept = [];
+  for (const tok of tokens) {
+    const norm = String(tok || '')
+      .toLowerCase()
+      .replace(/^[+-]?\d+(?:\.\d+)?::/, '')
+      .replace(/::$/, '')
+      .replace(/_/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!norm) continue;
+    if (MULTI_GIRL_UC_EXEMPT_TOKENS.has(norm)) continue;
+    kept.push(tok);
+  }
+  return kept.join(', ');
+}
+
+export function assembleNaiPrompts({
+  effectiveStyle,
+  scenePrompt = '',
+  shot = null,
+  settings = {},
+  floorText = '',
+} = {}) {
+  const prefix = String(effectiveStyle?.prefixPrompt || '').trim();
+  const suffix = String(effectiveStyle?.suffixPrompt || '').trim();
+  const isFiveSlot =
+    settings?.promptAssemblyMode === 'agy_five_slot' &&
+    shot &&
+    Boolean(shot.camera || shot.characters || shot.action || shot.outfitProps);
+
+  let fullPrompt = '';
+  if (isFiveSlot) {
+    const ratingTag = shot.isExplicit ? 'nsfw' : 'sensual';
+    const cam = cleanSlot(shot.camera, true);
+    const chars = cleanSlot(shot.characters, true);
+    const act = cleanSlot(shot.action, false);
+    const props = cleanSlot(shot.outfitProps, true);
+    const isV5 =
+      effectiveStyle?.engine === 'v5' ||
+      /diffusion-5/i.test(String(effectiveStyle?.model || ''));
+
+    if (isV5) {
+      const hasFurLead = /^\s*fur\s+dataset\s*,?\s*/i.test(prefix);
+      if (hasFurLead) {
+        const restPrefix = prefix.replace(/^\s*fur\s+dataset\s*,?\s*/i, '').trim();
+        const restPrefixWithRating = injectRatingIntoPrefix(restPrefix, ratingTag);
+        fullPrompt = [
+          'fur dataset',
+          cam ? `2.2::${cam}::` : '',
+          restPrefixWithRating,
+          chars ? `1.8::${chars}::` : '',
+          act,
+          props ? `2.2::${props}::` : '',
+          suffix,
+        ]
+          .filter(Boolean)
+          .join(', ');
+      } else {
+        const prefixWithRating = injectRatingIntoPrefix(prefix, ratingTag);
+        fullPrompt = [
+          cam ? `2.2::${cam}::` : '',
+          prefixWithRating,
+          chars ? `1.8::${chars}::` : '',
+          act,
+          props ? `2.2::${props}::` : '',
+          suffix,
+        ]
+          .filter(Boolean)
+          .join(', ');
+      }
+    } else {
+      const prefixWithRating = injectRatingIntoPrefix(prefix, ratingTag);
+      fullPrompt = [
+        cam ? `2.6::${cam}::` : '',
+        chars ? `1.8::${chars}::` : '',
+        prefixWithRating,
+        act,
+        props ? `2.2::${props}::` : '',
+        suffix,
+      ]
+        .filter(Boolean)
+        .join(', ');
+    }
+  } else {
+    fullPrompt = [prefix, scenePrompt, suffix]
+      .map((s) => String(s || '').trim())
+      .filter(Boolean)
+      .join(', ');
+  }
+
+  let fullUc = String(effectiveStyle?.negativePrompt || '').trim();
+  const subjectText = `${shot?.characters || ''}, ${scenePrompt || ''}`;
+  if (
+    settings?.promptAssemblyMode === 'agy_five_slot' &&
+    /\b(?:2girls|3girls|4girls|multiple[ _]girls)\b/i.test(subjectText)
+  ) {
+    fullUc = stripMultiGirlTagsFromUc(fullUc);
+  }
+
+  if (settings?.enhanceCharacterAndPurify === true && !/胡/.test(String(floorText || ''))) {
+    if (!/\bfacial\s+hair\b/i.test(fullUc)) {
+      fullUc = fullUc
+        ? `${fullUc}, facial hair, beard, mustache, stubble`
+        : 'facial hair, beard, mustache, stubble';
+    }
+  }
+
+  return { fullPrompt, fullUc };
+}
 
 const FORBIDDEN_ANLAS_FIELDS = [
   'reference_image_multiple',
@@ -199,7 +347,9 @@ function sleep(ms) {
 }
 
 function buildNaiRequestBody(effectiveStyle, fullPrompt, fullUc, safeParams) {
-  const isV5 = effectiveStyle.engine === 'v5' || String(effectiveStyle.model).includes('5');
+  const isV5 =
+    effectiveStyle.engine === 'v5' ||
+    /diffusion-5/i.test(String(effectiveStyle.model || ''));
   const params = {
     params_version: isV5 ? 4 : 3,
     width: safeParams.width,
@@ -289,6 +439,8 @@ export async function uploadPngToTavern(pngBytes, filename, ctx = getContextSafe
 
 export async function generateIllustrationWithNai({
   scenePrompt,
+  shot = null,
+  floorText = '',
   orientation = 'portrait',
   style,
   settings,
@@ -347,11 +499,13 @@ export async function generateIllustrationWithNai({
       settings?.zeroAnlasLock !== false
     );
 
-    const fullPrompt = [effectiveStyle.prefixPrompt, scenePrompt, effectiveStyle.suffixPrompt]
-      .map((s) => String(s || '').trim())
-      .filter(Boolean)
-      .join(', ');
-    const fullUc = String(effectiveStyle.negativePrompt || '').trim();
+    const { fullPrompt, fullUc } = assembleNaiPrompts({
+      effectiveStyle,
+      scenePrompt,
+      shot,
+      settings,
+      floorText,
+    });
 
     const body = buildNaiRequestBody(effectiveStyle, fullPrompt, fullUc, safeParams);
 

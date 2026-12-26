@@ -15,8 +15,10 @@ import {
   openShotPromptEditor,
   openWorkbenchDrawer,
   refreshSummaryCard,
+  setGalleryOpener,
   showToast,
 } from './src/ui_drawer.js';
+import { initGalleryDrawer, openGalleryDrawer } from './src/gallery_drawer.js';
 
 const freshGeneratedMesIds = new Set();
 
@@ -104,8 +106,15 @@ function bootstrap() {
 
   getSettings();
 
+  initGalleryDrawer({
+    onOpenWorkbench: () => openWorkbenchDrawer(),
+    onToast: (msg, type) => showToast(msg, type),
+  });
+  setGalleryOpener((opts) => openGalleryDrawer(opts));
+
   initFloorRenderer({
     onOpenDrawer: () => openWorkbenchDrawer(),
+    onOpenGallery: (opts) => openGalleryDrawer(opts),
     onOpenShotEditor: (opts) => openShotPromptEditor(opts),
     onToast: (msg, type) => showToast(msg, type),
   });

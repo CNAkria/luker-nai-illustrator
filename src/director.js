@@ -6,6 +6,7 @@ import {
   normalizeBaseUrl,
   resolveDirectorRuntime,
 } from './config.js';
+import { collectWorldbookAppearanceContext } from './worldbook_anchors.js';
 import { splitTopLevelTags } from './zip_png.js';
 
 const FORBIDDEN_PROMPT_TOKENS = new Set([
@@ -47,6 +48,55 @@ const FORBIDDEN_PROMPT_PHRASES = [
   /\b(?:split\s+screen|multiple\s+views|character\s+sheet|reference\s+sheet)\b/i,
   /\b(?:subtitles?|captions?|watermarks?|signatures?|dialogue)\b/i,
 ];
+
+const STYLE_POLLUTANT_TOKENS = new Set([
+  'photorealistic',
+  'realistic',
+  'photorealism',
+  'hyperrealistic',
+  '3d',
+  '3d render',
+  'cgi',
+  'unreal engine',
+  'blender',
+  'blender (medium)',
+]);
+
+const GENDER_AGE_REPLACEMENTS = new Map([
+  ['1man', '1boy'],
+  ['2men', '2boys'],
+  ['1woman', '1girl'],
+  ['woman', '1girl'],
+]);
+
+const BEARD_UNCLE_HINT_RE = /胡须|络腮胡|胡茬|胡子|大叔|中年男|满脸胡/;
+
+function purifyWeightedOrPlainToken(token, { allowGenderNorm = true } = {}) {
+  const raw = String(token || '').trim();
+  if (!raw) return '';
+
+  const weightMatch = raw.match(/^([+-]?\d+(?:\.\d+)?::)([\s\S]*?)(::)$/);
+  if (weightMatch) {
+    const [, prefix, inner, suffix] = weightMatch;
+    const subParts = inner
+      .split(',')
+      .map((p) => p.trim())
+      .filter(Boolean)
+      .map((sub) => purifyWeightedOrPlainToken(sub, { allowGenderNorm }))
+      .filter(Boolean);
+    if (subParts.length === 0) return '';
+    return `${prefix}${subParts.join(', ')}${suffix}`;
+  }
+
+  const normalized = normalizeTokenBase(raw);
+  if (!normalized) return '';
+  if (STYLE_POLLUTANT_TOKENS.has(normalized)) return '';
+
+  if (allowGenderNorm && GENDER_AGE_REPLACEMENTS.has(normalized)) {
+    return GENDER_AGE_REPLACEMENTS.get(normalized);
+  }
+  return raw;
+}
 
 export function purifyAndIndexFloorProse(rawMes) {
   const source = String(rawMes ?? '');
@@ -183,10 +233,17 @@ export function collectNamesakeTerms(settings, ctx = getContextSafe()) {
 
 export function sanitizeGeneratedScenePrompt(
   rawPrompt,
-  { stripNamesakes = true, namesakes = [], maxPromptChars = 1800 } = {}
+  {
+    stripNamesakes = true,
+    namesakes = [],
+    maxPromptChars = 1800,
+    purifyStylePollutants = false,
+    floorText = '',
+  } = {}
 ) {
   let working = fixWeightMarkers(String(rawPrompt || '').replace(/[\r\n]+/g, ', ').trim());
   const rawTokens = splitTopLevelTags(working);
+  const allowGenderNorm = !BEARD_UNCLE_HINT_RE.test(String(floorText || ''));
 
   const nameRegexes =
     stripNamesakes !== false && Array.isArray(namesakes)
@@ -223,6 +280,11 @@ export function sanitizeGeneratedScenePrompt(
         .trim();
       token = fixWeightMarkers(modified).trim();
       if (!token || /^[+-]?\d+(?:\.\d+)?$/.test(token)) continue;
+    }
+
+    if (purifyStylePollutants === true) {
+      token = purifyWeightedOrPlainToken(token, { allowGenderNorm });
+      if (!token) continue;
     }
 
     const normalized = normalizeTokenBase(token);
@@ -361,12 +423,16 @@ export function buildDirectorMessages({
   shotCount,
   anchors = [],
   cardContext = '',
+  worldbookContext = '',
   recentContext = '',
   runtime,
+  promptAssemblyMode = 'classic',
+  purifyStylePollutants = false,
 }) {
   const rollHash = generateRollHash();
   const maxChars = runtime?.maxPromptChars || 1650;
   const maxSubjects = runtime?.maxFocalSubjects || 3;
+  const isFiveSlot = promptAssemblyMode === 'agy_five_slot';
 
   const systemPrompt = [
     '<workbench_calibration>',
@@ -391,6 +457,7 @@ export function buildDirectorMessages({
     '【角色视觉锚点】',
     anchorLines,
     cardContext ? `\n【角色卡摘要】\n${cardContext}` : '',
+    worldbookContext ? `\n【激活世界书角色外貌参考】\n${disambiguateAdultCostumePhrases(worldbookContext)}` : '',
     recentContext ? `\n【前情承接摘要】\n${disambiguateAdultCostumePhrases(recentContext)}` : '',
     '\n【本楼待分镜正文段落（带编号）】',
     disambiguateAdultCostumePhrases(indexedText),
@@ -403,19 +470,38 @@ export function buildDirectorMessages({
       ? '请从整段正文中挑选最具视觉表现力与情绪张力的 1 个核心定格瞬间，精准锚定其所属段落编号 paragraphIndex 与原文子串 anchorText。'
       : `请按正文叙事时间轴从前到后切分为 ${shotCount} 个递进阶段（如起势/升温/转折/高潮余韵），严格满足 1 <= shot[0].paragraphIndex <= shot[1].paragraphIndex <= ... <= ${Math.max(1, paragraphCount)}；当总段落数 >= ${shotCount} 时，尽量分布在不同递进段落中，体现服装、肢体距离与情绪递进。`;
 
-  const specUserMsg = [
-    `请输出 ${shotCount} 张分镜的 JSON 对象，结构如下：`,
-    '{"shots":[{"shotIndex":1,"stageLabel":"起势 · 短标","titleZh":"10至22字无感叹号中文画题","paragraphIndex":1,"anchorText":"原文10至22字精确子串","orientation":"portrait","scenePrompt":"纯英文Danbooru逗号分隔标签串"}]}',
-    '',
-    '硬性约束：',
-    `1. ${stageInstruction}`,
-    `2. 每张图 focal subjects 控制在 ${maxSubjects} 人以内，scenePrompt 仅输出纯英文 Danbooru 视觉标签（人数、发色瞳色发型、表情眼神、精确服装及穿脱状态、肢体姿势与镜头角度、环境道具与光影氛围），严禁混入画师名（artist:）或画质前缀词。`,
-    '3. 严禁在 scenePrompt 中写入任何角色专名（防止 Danbooru 异作品同名串脸），一律用具体发色、瞳色、发型、体型与服饰标签替代。',
-    '4. 严禁出现 comic、manga、4koma、speech bubble、text、watermark、signature、split screen、multiple views 等漫画分格或文字污染词。',
-    `5. 每条 scenePrompt 长度严禁超过 ${maxChars} 字符。`,
-    '6. orientation 仅允许 portrait、landscape、square、cinema 四选一；所有中文字段（stageLabel、titleZh）严禁出现感叹号。',
-    '7. 仅返回合法 JSON 本体，不要输出任何额外文字。',
-  ].join('\n');
+  const purifyLine =
+    purifyStylePollutants === true
+      ? '\n8. 严禁混入 photorealistic、realistic、3d、3d render、cgi、unreal engine、blender 等写实画风污染词；年轻男女主角一律使用 1boy / 1girl（除非原文明确描写胡须大叔）。'
+      : '';
+
+  const specUserMsg = isFiveSlot
+    ? [
+        `请输出 ${shotCount} 张五段式结构分镜的 JSON 对象，结构如下：`,
+        '{"shots":[{"shotIndex":1,"stageLabel":"起势 · 短标","titleZh":"10至22字无感叹号中文画题","paragraphIndex":1,"anchorText":"原文10至22字精确子串","orientation":"portrait","camera":"景别与镜头角度英文标签","characters":"在场全员精确发色瞳色肤色身材英文标签","action":"具体肢体体位互动表情与环境光影英文标签","outfitProps":"精确服装穿脱扣子状态与关键道具英文标签","isExplicit":false,"scenePrompt":"上述四段合拼的纯英文完整场景标签"}]}',
+        '',
+        '硬性约束：',
+        `1. ${stageInstruction}`,
+        `2. 每张图 focal subjects 控制在 ${maxSubjects} 人以内；camera、characters、action、outfitProps 与 scenePrompt 均仅输出纯英文 Danbooru 逗号分隔视觉标签，严禁混入画师名（artist:）或画质前缀词。`,
+        '3. isExplicit 为布尔值：仅当画面直接描绘露骨性行为或生殖器解剖细节时为 true（对应 nsfw），其余情欲张力/亲密暧昧/常规剧情均为 false（对应 sensual）。',
+        '4. 严禁在标签中写入任何角色专名（防止 Danbooru 异作品同名串脸），一律用具体发色、瞳色、发型、体型与服饰标签替代。',
+        '5. 严禁出现 comic、manga、4koma、speech bubble、text、watermark、signature、split screen、multiple views 等漫画分格或文字污染词。',
+        `6. 每张分镜合并后的 scenePrompt 长度严禁超过 ${maxChars} 字符。`,
+        `7. orientation 仅允许 portrait、landscape、square、cinema 四选一；所有中文字段（stageLabel、titleZh）严禁出现感叹号。仅返回合法 JSON 本体。${purifyLine}`,
+      ].join('\n')
+    : [
+        `请输出 ${shotCount} 张分镜的 JSON 对象，结构如下：`,
+        '{"shots":[{"shotIndex":1,"stageLabel":"起势 · 短标","titleZh":"10至22字无感叹号中文画题","paragraphIndex":1,"anchorText":"原文10至22字精确子串","orientation":"portrait","scenePrompt":"纯英文Danbooru逗号分隔标签串"}]}',
+        '',
+        '硬性约束：',
+        `1. ${stageInstruction}`,
+        `2. 每张图 focal subjects 控制在 ${maxSubjects} 人以内，scenePrompt 仅输出纯英文 Danbooru 视觉标签（人数、发色瞳色发型、表情眼神、精确服装及穿脱状态、肢体姿势与镜头角度、环境道具与光影氛围），严禁混入画师名（artist:）或画质前缀词。`,
+        '3. 严禁在 scenePrompt 中写入任何角色专名（防止 Danbooru 异作品同名串脸），一律用具体发色、瞳色、发型、体型与服饰标签替代。',
+        '4. 严禁出现 comic、manga、4koma、speech bubble、text、watermark、signature、split screen、multiple views 等漫画分格或文字污染词。',
+        `5. 每条 scenePrompt 长度严禁超过 ${maxChars} 字符。`,
+        '6. orientation 仅允许 portrait、landscape、square、cinema 四选一；所有中文字段（stageLabel、titleZh）严禁出现感叹号。',
+        `7. 仅返回合法 JSON 本体，不要输出任何额外文字。${purifyLine}`,
+      ].join('\n');
 
   return [
     { role: 'system', content: systemPrompt },
@@ -579,7 +665,7 @@ export async function planFloorShots({
   recentMessages = [],
   fetchImpl = globalThis.fetch,
 }) {
-  const { paragraphs, indexedText } = purifyAndIndexFloorProse(mesText);
+  const { cleanText, paragraphs, indexedText } = purifyAndIndexFloorProse(mesText);
   if (paragraphs.length === 0) {
     throw new Error('当前楼层没有可用于分镜的正文内容');
   }
@@ -589,9 +675,22 @@ export async function planFloorShots({
   const charKey = getCurrentCharacterKey(ctx);
   const anchors = getCharacterAnchors(settings, charKey);
   const cardContext = anchors.length > 0 ? '' : buildCardContextSnippet(ctx);
+  const promptAssemblyMode = settings?.promptAssemblyMode === 'agy_five_slot' ? 'agy_five_slot' : 'classic';
+  const enhanceEnabled = settings?.enhanceCharacterAndPurify === true;
 
+  const worldbookContext = enhanceEnabled
+    ? await collectWorldbookAppearanceContext({
+        cleanText,
+        ctx,
+        anchors,
+        recentMessages,
+        fetchImpl,
+      }).catch(() => '')
+    : '';
+
+  const recentSliceCount = enhanceEnabled ? 4 : 2;
   const recentContext = (Array.isArray(recentMessages) ? recentMessages : [])
-    .slice(-2)
+    .slice(-recentSliceCount)
     .map((m) => {
       const purified = purifyAndIndexFloorProse(m?.mes || '');
       const role = m?.is_user ? '用户' : m?.name || '角色';
@@ -606,8 +705,11 @@ export async function planFloorShots({
     shotCount: count,
     anchors,
     cardContext,
+    worldbookContext,
     recentContext,
     runtime,
+    promptAssemblyMode,
+    purifyStylePollutants: enhanceEnabled,
   });
 
   const rawResponse = await requestDirectorLlm({ messages, settings, ctx, fetchImpl });
@@ -620,6 +722,12 @@ export async function planFloorShots({
   const namesakes = collectNamesakeTerms(settings, ctx);
   const validOrientations = new Set(['portrait', 'landscape', 'square', 'cinema']);
   const totalP = paragraphs.length;
+  const sanitizeOpts = {
+    stripNamesakes: settings?.stripNamesakes !== false,
+    namesakes,
+    purifyStylePollutants: enhanceEnabled,
+    floorText: cleanText,
+  };
 
   let prevParagraph = 1;
   const normalizedShots = rawShots.slice(0, count).map((item, idx) => {
@@ -632,10 +740,28 @@ export async function planFloorShots({
     pIdx = Math.max(prevParagraph, Math.min(totalP, Math.round(pIdx)));
     prevParagraph = pIdx;
 
-    const rawScene = String(item?.scenePrompt || item?.prompt || '').trim();
+    const camera =
+      promptAssemblyMode === 'agy_five_slot' && item?.camera
+        ? sanitizeGeneratedScenePrompt(item.camera, { ...sanitizeOpts, maxPromptChars: 360 })
+        : '';
+    const characters =
+      promptAssemblyMode === 'agy_five_slot' && item?.characters
+        ? sanitizeGeneratedScenePrompt(item.characters, { ...sanitizeOpts, maxPromptChars: 520 })
+        : '';
+    const action =
+      promptAssemblyMode === 'agy_five_slot' && item?.action
+        ? sanitizeGeneratedScenePrompt(item.action, { ...sanitizeOpts, maxPromptChars: 720 })
+        : '';
+    const outfitProps =
+      promptAssemblyMode === 'agy_five_slot' && item?.outfitProps
+        ? sanitizeGeneratedScenePrompt(item.outfitProps, { ...sanitizeOpts, maxPromptChars: 480 })
+        : '';
+    const isExplicit = Boolean(item?.isExplicit);
+
+    const combinedFromSlots = [camera, characters, action, outfitProps].filter(Boolean).join(', ');
+    const rawScene = String(item?.scenePrompt || item?.prompt || combinedFromSlots || '').trim();
     const scenePrompt = sanitizeGeneratedScenePrompt(rawScene, {
-      stripNamesakes: settings?.stripNamesakes !== false,
-      namesakes,
+      ...sanitizeOpts,
       maxPromptChars: runtime.maxPromptChars,
     });
     if (!scenePrompt) {
@@ -650,7 +776,7 @@ export async function planFloorShots({
     const titleZh = stripExclamation(item?.titleZh || paragraphs[pIdx - 1]?.text.slice(0, 18) || `场景定格 ${idx + 1}`).slice(0, 28);
     const anchorText = String(item?.anchorText || paragraphs[pIdx - 1]?.text.slice(0, 20) || '').trim().slice(0, 32);
 
-    return {
+    const shotObj = {
       id: `shot_${idx + 1}_${Date.now().toString(36)}`,
       shotIndex: idx + 1,
       stageLabel,
@@ -660,6 +786,14 @@ export async function planFloorShots({
       orientation,
       scenePrompt,
     };
+    if (promptAssemblyMode === 'agy_five_slot') {
+      shotObj.camera = camera;
+      shotObj.characters = characters;
+      shotObj.action = action;
+      shotObj.outfitProps = outfitProps;
+      shotObj.isExplicit = isExplicit;
+    }
+    return shotObj;
   });
 
   return {

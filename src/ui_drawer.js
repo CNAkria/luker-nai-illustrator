@@ -22,6 +22,11 @@ let activeTab = 'control';
 let activeStyleCategory = 'all';
 let editingCustomStyle = null;
 let cachedLlmModels = [];
+let galleryOpener = null;
+
+export function setGalleryOpener(fn) {
+  galleryOpener = typeof fn === 'function' ? fn : null;
+}
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -69,28 +74,17 @@ function getQuotaPillClass(quota, settings) {
 
 export function refreshSummaryCard() {
   if (typeof document === 'undefined') return;
-  const box = document.getElementById('lni-ext-summary-box');
-  if (!box) return;
+  const bar = document.getElementById('lni-settings-drawer');
+  if (!bar) return;
   const settings = getSettings();
   const style = getActiveStyle(settings);
-  const quota = getCachedQuota();
 
-  const statusEl = box.querySelector('[data-lni-sum="status"]');
-  const styleEl = box.querySelector('[data-lni-sum="style"]');
-  const quotaEl = box.querySelector('[data-lni-sum="quota"]');
-
-  if (statusEl) {
-    statusEl.textContent = settings.enabled
-      ? settings.autoTrigger
-        ? `已开启 · 每楼 ${settings.imagesPerFloor} 张自动`
-        : `已开启 · 每楼 ${settings.imagesPerFloor} 张手动`
-      : '已暂停';
-  }
-  if (styleEl) {
-    styleEl.textContent = `${style.name} (${style.engine === 'v5' ? 'V5' : 'V4.5'})`;
-  }
-  if (quotaEl) {
-    quotaEl.textContent = formatQuotaBadgeText(quota);
+  const quickEl = bar.querySelector('[data-lni-sum="quick"]');
+  if (quickEl) {
+    const stateLabel = settings.enabled ? '已开启' : '已暂停';
+    const engineLabel = style.engine === 'v5' ? 'V5' : 'V4.5';
+    quickEl.textContent = `${stateLabel} · ${engineLabel}`;
+    quickEl.classList.toggle('is-paused', !settings.enabled);
   }
 }
 
@@ -124,40 +118,40 @@ export function mountExtensionSettingsSummary() {
     document.getElementById('extensions_settings');
   if (!host) return;
 
-  const wrapper = document.createElement('div');
-  wrapper.id = 'lni-settings-drawer';
-  wrapper.className = 'inline-drawer';
-  wrapper.innerHTML = `
-    <div class="inline-drawer-toggle inline-drawer-header">
+  const bar = document.createElement('div');
+  bar.id = 'lni-settings-drawer';
+  bar.className = 'lni-ext-quick-bar';
+  bar.setAttribute('role', 'button');
+  bar.setAttribute('tabindex', '0');
+  bar.setAttribute('data-lni-ignore', '1');
+  bar.innerHTML = `
+    <div class="lni-ext-quick-left">
       <b>🎨 CN的文生图插件</b>
-      <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
     </div>
-    <div class="inline-drawer-content">
-      <div id="lni-ext-summary-box" class="lni-ext-summary">
-        <div class="lni-ext-summary-row">
-          <span>运行状态</span>
-          <span class="lni-ext-summary-val" data-lni-sum="status">加载中</span>
-        </div>
-        <div class="lni-ext-summary-row">
-          <span>当前画风</span>
-          <span class="lni-ext-summary-val" data-lni-sum="style">--</span>
-        </div>
-        <div class="lni-ext-summary-row">
-          <span>实时电量</span>
-          <span class="lni-ext-summary-val" data-lni-sum="quota">点击测电</span>
-        </div>
-        <button type="button" id="lni-open-from-ext" class="lni-btn lni-btn-primary">
-          <i class="fa-solid fa-sliders"></i>
-          <span>打开文生图工作台</span>
-        </button>
-      </div>
+    <div class="lni-ext-quick-right">
+      <span class="lni-ext-quick-pill" data-lni-sum="quick">已开启 · V5</span>
+      <i class="fa-solid fa-sliders lni-ext-quick-icon" aria-hidden="true"></i>
     </div>
   `;
 
-  host.appendChild(wrapper);
-  wrapper.querySelector('#lni-open-from-ext')?.addEventListener('click', () => {
-    openWorkbenchDrawer();
+  bar.addEventListener(
+    'click',
+    (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openWorkbenchDrawer();
+    },
+    true
+  );
+  bar.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      e.stopPropagation();
+      openWorkbenchDrawer();
+    }
   });
+
+  host.appendChild(bar);
   refreshSummaryCard();
 }
 
@@ -307,6 +301,28 @@ function renderControlTab(settings) {
         <label>V5 周常电量保护线（低于该百分比自动切配对 V4.5 或暂停）</label>
         <input class="lni-input" type="number" step="0.1" min="0.2" max="40" data-lni-num="v5MinReservePercent" value="${escapeHtml(settings.v5MinReservePercent)}" />
       </div>
+    </div>
+
+    <div class="lni-card">
+      <div class="lni-card-title"><span>分镜组装与角色理解增强</span></div>
+      <div class="lni-field">
+        <label>提示词组装骨架</label>
+        ${segGroup(
+          'promptAssemblyMode',
+          settings.promptAssemblyMode || 'classic',
+          [
+            { value: 'classic', label: '经典直拼 (默认)' },
+            { value: 'agy_five_slot', label: 'AGY 五段加权' },
+          ],
+          2
+        )}
+      </div>
+      ${switchRow(
+        'enhanceCharacterAndPurify',
+        '世界书外貌补全与写实污染清洗',
+        '开启后自动从激活世界书检索出场角色外貌，并拦截导演混入的 photorealistic / 1man 等画风污染词',
+        settings.enhanceCharacterAndPurify === true
+      )}
     </div>
 
     <div class="lni-card">
@@ -543,51 +559,70 @@ function renderEndpointsTab(settings) {
   `;
 }
 
-function bindSheetEvents(sheet) {
-  sheet.querySelectorAll('[data-lni-tab]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      activeTab = btn.getAttribute('data-lni-tab');
-      renderWorkbenchContent();
-    });
+function updateWorkbenchHeader(settings = getSettings()) {
+  if (!overlayEl) return;
+  const activeStyle = getActiveStyle(settings);
+  const quota = getCachedQuota();
+
+  const subEl = overlayEl.querySelector('#lni-sheet-sub-text');
+  if (subEl) {
+    subEl.textContent = `${activeStyle.name} · 每楼 ${settings.imagesPerFloor} 张`;
+  }
+
+  const quotaPill = overlayEl.querySelector('#lni-header-quota-pill');
+  if (quotaPill) {
+    quotaPill.className = getQuotaPillClass(quota, settings);
+    const labelSpan = quotaPill.querySelector('span');
+    if (labelSpan) labelSpan.textContent = formatQuotaBadgeText(quota);
+  }
+
+  overlayEl.querySelectorAll('.lni-tabs [data-lni-tab]').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.getAttribute('data-lni-tab') === activeTab);
   });
+}
 
-  sheet.querySelector('#lni-sheet-close')?.addEventListener('click', closeWorkbenchDrawer);
+function bindBodyEvents(bodyEl) {
+  if (!bodyEl) return;
 
-  sheet.querySelector('#lni-header-quota-pill')?.addEventListener('click', async () => {
-    await triggerQuotaProbe();
-  });
-
-  sheet.querySelectorAll('[data-lni-toggle]').forEach((el) => {
+  bodyEl.querySelectorAll('[data-lni-toggle]').forEach((el) => {
     el.addEventListener('change', () => {
       const key = el.getAttribute('data-lni-toggle');
-      updateSettings({ [key]: el.checked });
+      const next = updateSettings({ [key]: el.checked });
+      updateWorkbenchHeader(next);
       refreshSummaryCard();
       syncAllVisibleFloors({ forceRemount: true });
       refreshActiveProgressBars();
     });
   });
 
-  sheet.querySelectorAll('[data-lni-seg]').forEach((btn) => {
+  bodyEl.querySelectorAll('[data-lni-seg]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const key = btn.getAttribute('data-lni-seg');
       const rawVal = btn.getAttribute('data-value');
       const val = key === 'imagesPerFloor' ? Number(rawVal) : rawVal;
-      updateSettings({ [key]: val });
-      renderWorkbenchContent();
+      const next = updateSettings({ [key]: val });
+      if (key === 'llmMode') {
+        renderWorkbenchContent({ resetScroll: false });
+      } else {
+        bodyEl.querySelectorAll(`[data-lni-seg="${key}"]`).forEach((peer) => {
+          peer.classList.toggle('is-active', peer.getAttribute('data-value') === rawVal);
+        });
+        updateWorkbenchHeader(next);
+      }
       refreshSummaryCard();
       syncAllVisibleFloors({ forceRemount: true });
       refreshActiveProgressBars();
     });
   });
 
-  sheet.querySelectorAll('[data-lni-num]').forEach((input) => {
+  bodyEl.querySelectorAll('[data-lni-num]').forEach((input) => {
     input.addEventListener('change', () => {
       const key = input.getAttribute('data-lni-num');
       updateSettings({ [key]: Number(input.value) });
     });
   });
 
-  sheet.querySelectorAll('[data-lni-preset]').forEach((btn) => {
+  bodyEl.querySelectorAll('[data-lni-preset]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const id = btn.getAttribute('data-lni-preset');
       const preset = DIRECTOR_PRESETS.find((p) => p.id === id);
@@ -595,31 +630,36 @@ function bindSheetEvents(sheet) {
         activeDirectorPreset: id,
         llmReasoningEffort: preset?.reasoningEffort || 'high',
       });
-      renderWorkbenchContent();
+      bodyEl.querySelectorAll('[data-lni-preset]').forEach((peer) => {
+        peer.classList.toggle('is-active', peer.getAttribute('data-lni-preset') === id);
+      });
       showToast(`已切换分镜导演：${preset?.label || id}`, 'ok');
     });
   });
 
-  sheet.querySelectorAll('[data-lni-cat]').forEach((btn) => {
+  bodyEl.querySelectorAll('[data-lni-cat]').forEach((btn) => {
     btn.addEventListener('click', () => {
       activeStyleCategory = btn.getAttribute('data-lni-cat');
-      renderWorkbenchContent();
+      renderWorkbenchContent({ resetScroll: false });
     });
   });
 
-  sheet.querySelectorAll('[data-lni-select-style]').forEach((item) => {
+  bodyEl.querySelectorAll('[data-lni-select-style]').forEach((item) => {
     item.addEventListener('click', (e) => {
       if (e.target.closest('[data-lni-edit-style], [data-lni-del-style]')) return;
       const id = item.getAttribute('data-lni-select-style');
       const updated = updateSettings({ activeStyleId: id });
       const chosen = getActiveStyle(updated);
-      renderWorkbenchContent();
+      bodyEl.querySelectorAll('[data-lni-select-style]').forEach((peer) => {
+        peer.classList.toggle('is-active', peer.getAttribute('data-lni-select-style') === id);
+      });
+      updateWorkbenchHeader(updated);
       refreshSummaryCard();
       showToast(`已启用画风：${chosen.name}`, 'ok');
     });
   });
 
-  sheet.querySelectorAll('[data-lni-edit-style]').forEach((btn) => {
+  bodyEl.querySelectorAll('[data-lni-edit-style]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const id = btn.getAttribute('data-lni-edit-style');
@@ -627,12 +667,12 @@ function bindSheetEvents(sheet) {
       const found = (settings.customStyles || []).find((s) => s.id === id);
       if (found) {
         editingCustomStyle = { ...found, isNew: false };
-        renderWorkbenchContent();
+        renderWorkbenchContent({ resetScroll: false });
       }
     });
   });
 
-  sheet.querySelectorAll('[data-lni-del-style]').forEach((btn) => {
+  bodyEl.querySelectorAll('[data-lni-del-style]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const id = btn.getAttribute('data-lni-del-style');
@@ -640,17 +680,17 @@ function bindSheetEvents(sheet) {
       const nextCustom = (settings.customStyles || []).filter((s) => s.id !== id);
       const nextActive = settings.activeStyleId === id ? 'takaki-v5-porcelain' : settings.activeStyleId;
       updateSettings({ customStyles: nextCustom, activeStyleId: nextActive });
-      renderWorkbenchContent();
+      renderWorkbenchContent({ resetScroll: false });
       refreshSummaryCard();
       showToast('已移除该自定义画风卡', 'info');
     });
   });
 
-  sheet.querySelector('#lni-import-png-btn')?.addEventListener('click', () => {
-    sheet.querySelector('#lni-png-file-input')?.click();
+  bodyEl.querySelector('#lni-import-png-btn')?.addEventListener('click', () => {
+    bodyEl.querySelector('#lni-png-file-input')?.click();
   });
 
-  sheet.querySelector('#lni-png-file-input')?.addEventListener('change', async (e) => {
+  bodyEl.querySelector('#lni-png-file-input')?.addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
@@ -658,7 +698,7 @@ function bindSheetEvents(sheet) {
       const card = await extractStyleCardFromNaiPng(buf, file.name);
       editingCustomStyle = { ...card, isNew: true };
       activeStyleCategory = 'custom';
-      renderWorkbenchContent();
+      renderWorkbenchContent({ resetScroll: false });
       showToast('已从 NAI 原图吸取画风骨架，确认后保存即可启用', 'ok');
     } catch (err) {
       showToast(err?.message || '无法解析所选 PNG 原图元数据', 'error');
@@ -667,7 +707,7 @@ function bindSheetEvents(sheet) {
     }
   });
 
-  sheet.querySelector('#lni-new-style-btn')?.addEventListener('click', () => {
+  bodyEl.querySelector('#lni-new-style-btn')?.addEventListener('click', () => {
     editingCustomStyle = {
       isNew: true,
       id: `custom_${Date.now()}`,
@@ -684,21 +724,21 @@ function bindSheetEvents(sheet) {
         'lowres, bad anatomy, bad hands, text, error, missing fingers, extra digit, fewer digits, cropped, worst quality, low quality, signature, watermark, blurry',
       params: { steps: 28, scale: 5.0, cfgRescale: 0.2, sampler: 'k_euler_ancestral', scheduler: 'karras', variety: true },
     };
-    renderWorkbenchContent();
+    renderWorkbenchContent({ resetScroll: false });
   });
 
-  sheet.querySelector('#lni-cancel-style-edit')?.addEventListener('click', () => {
+  bodyEl.querySelector('#lni-cancel-style-edit')?.addEventListener('click', () => {
     editingCustomStyle = null;
-    renderWorkbenchContent();
+    renderWorkbenchContent({ resetScroll: false });
   });
 
-  sheet.querySelector('#lni-save-custom-style')?.addEventListener('click', () => {
+  bodyEl.querySelector('#lni-save-custom-style')?.addEventListener('click', () => {
     if (!editingCustomStyle) return;
-    const name = sheet.querySelector('#lni-cs-name')?.value?.trim() || '自定义画风';
-    const engine = sheet.querySelector('#lni-cs-engine')?.value === 'v5' ? 'v5' : 'v45';
-    const prefixPrompt = sheet.querySelector('#lni-cs-prefix')?.value?.trim() || '';
-    const suffixPrompt = sheet.querySelector('#lni-cs-suffix')?.value?.trim() || 'no text';
-    const negativePrompt = sheet.querySelector('#lni-cs-uc')?.value?.trim() || '';
+    const name = bodyEl.querySelector('#lni-cs-name')?.value?.trim() || '自定义画风';
+    const engine = bodyEl.querySelector('#lni-cs-engine')?.value === 'v5' ? 'v5' : 'v45';
+    const prefixPrompt = bodyEl.querySelector('#lni-cs-prefix')?.value?.trim() || '';
+    const suffixPrompt = bodyEl.querySelector('#lni-cs-suffix')?.value?.trim() || 'no text';
+    const negativePrompt = bodyEl.querySelector('#lni-cs-uc')?.value?.trim() || '';
 
     const finalized = {
       ...editingCustomStyle,
@@ -723,29 +763,29 @@ function bindSheetEvents(sheet) {
 
     updateSettings({ customStyles: list, activeStyleId: finalized.id });
     editingCustomStyle = null;
-    renderWorkbenchContent();
+    renderWorkbenchContent({ resetScroll: false });
     refreshSummaryCard();
     showToast(`已保存并启用画风：${finalized.name}`, 'ok');
   });
 
-  sheet.querySelectorAll('[data-lni-input]').forEach((input) => {
+  bodyEl.querySelectorAll('[data-lni-input]').forEach((input) => {
     input.addEventListener('change', () => {
       const key = input.getAttribute('data-lni-input');
       updateSettings({ [key]: input.value.trim() });
     });
   });
 
-  sheet.querySelectorAll('[data-lni-select]').forEach((select) => {
+  bodyEl.querySelectorAll('[data-lni-select]').forEach((select) => {
     select.addEventListener('change', () => {
       const key = select.getAttribute('data-lni-select');
       updateSettings({ [key]: select.value });
     });
   });
 
-  sheet.querySelectorAll('[data-lni-eye]').forEach((btn) => {
+  bodyEl.querySelectorAll('[data-lni-eye]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const key = btn.getAttribute('data-lni-eye');
-      const input = sheet.querySelector(`[data-lni-input="${key}"]`);
+      const input = bodyEl.querySelector(`[data-lni-input="${key}"]`);
       if (!input) return;
       const isPwd = input.type === 'password';
       input.type = isPwd ? 'text' : 'password';
@@ -753,23 +793,23 @@ function bindSheetEvents(sheet) {
     });
   });
 
-  sheet.querySelector('#lni-probe-quota-btn')?.addEventListener('click', async () => {
+  bodyEl.querySelector('#lni-probe-quota-btn')?.addEventListener('click', async () => {
     await triggerQuotaProbe();
   });
 
-  sheet.querySelector('#lni-fetch-models-btn')?.addEventListener('click', async () => {
+  bodyEl.querySelector('#lni-fetch-models-btn')?.addEventListener('click', async () => {
     const settings = getSettings();
     try {
       const list = await fetchAvailableLlmModels(settings.llmBaseUrl, settings.llmApiKey);
       cachedLlmModels = list;
-      renderWorkbenchContent();
+      renderWorkbenchContent({ resetScroll: false });
       showToast(`已拉取 ${list.length} 个可用模型，可在输入框下拉选择`, 'ok');
     } catch (err) {
       showToast(err?.message || '拉取模型列表失败', 'error');
     }
   });
 
-  sheet.querySelector('#lni-extract-anchors-btn')?.addEventListener('click', async (e) => {
+  bodyEl.querySelector('#lni-extract-anchors-btn')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget;
     btn.disabled = true;
     try {
@@ -777,7 +817,7 @@ function bindSheetEvents(sheet) {
       const ctx = getContextSafe();
       const extracted = await extractCharacterAnchorsViaLlm({ settings, ctx });
       setCharacterAnchors(getCurrentCharacterKey(ctx), extracted, settings);
-      renderWorkbenchContent();
+      renderWorkbenchContent({ resetScroll: false });
       showToast(`已提炼并保存 ${extracted.length} 条角色外貌锚点`, 'ok');
     } catch (err) {
       showToast(err?.message || '角色外貌提炼失败', 'error');
@@ -786,21 +826,21 @@ function bindSheetEvents(sheet) {
     }
   });
 
-  sheet.querySelector('#lni-add-anchor-btn')?.addEventListener('click', () => {
+  bodyEl.querySelector('#lni-add-anchor-btn')?.addEventListener('click', () => {
     const ctx = getContextSafe();
     const charKey = getCurrentCharacterKey(ctx);
     const settings = getSettings();
     const list = getCharacterAnchors(settings, charKey);
     list.push({ name: getCurrentCharacterName(ctx), aliases: [], tags: '', stripNames: true });
     setCharacterAnchors(charKey, list, settings);
-    renderWorkbenchContent();
+    renderWorkbenchContent({ resetScroll: false });
   });
 
   const persistAnchorsFromDom = () => {
     const ctx = getContextSafe();
     const charKey = getCurrentCharacterKey(ctx);
     const items = [];
-    sheet.querySelectorAll('#lni-anchors-list .lni-anchor-item').forEach((row) => {
+    bodyEl.querySelectorAll('#lni-anchors-list .lni-anchor-item').forEach((row) => {
       const name = row.querySelector('[data-anchor-field="name"]')?.value?.trim() || '';
       const aliases = row.querySelector('[data-anchor-field="aliases"]')?.value?.trim() || '';
       const tags = row.querySelector('[data-anchor-field="tags"]')?.value?.trim() || '';
@@ -811,11 +851,11 @@ function bindSheetEvents(sheet) {
     setCharacterAnchors(charKey, items, getSettings());
   };
 
-  sheet.querySelectorAll('#lni-anchors-list [data-anchor-field]').forEach((el) => {
+  bodyEl.querySelectorAll('#lni-anchors-list [data-anchor-field]').forEach((el) => {
     el.addEventListener('change', persistAnchorsFromDom);
   });
 
-  sheet.querySelectorAll('[data-anchor-del]').forEach((btn) => {
+  bodyEl.querySelectorAll('[data-anchor-del]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const idx = Number(btn.getAttribute('data-anchor-del'));
       const ctx = getContextSafe();
@@ -823,7 +863,7 @@ function bindSheetEvents(sheet) {
       const settings = getSettings();
       const list = getCharacterAnchors(settings, charKey).filter((_, i) => i !== idx);
       setCharacterAnchors(charKey, list, settings);
-      renderWorkbenchContent();
+      renderWorkbenchContent({ resetScroll: false });
     });
   });
 }
@@ -832,7 +872,7 @@ async function triggerQuotaProbe() {
   const settings = getSettings();
   try {
     const quota = await fetchNaiQuota(settings.naiBaseUrl, settings.naiApiKey);
-    renderWorkbenchContent();
+    updateWorkbenchHeader(settings);
     refreshSummaryCard();
     showToast(`配额检测成功：${formatQuotaBadgeText(quota)}`, 'ok');
   } catch (err) {
@@ -840,11 +880,77 @@ async function triggerQuotaProbe() {
   }
 }
 
-function renderWorkbenchContent() {
+function ensureWorkbenchShell() {
+  if (overlayEl && document.body.contains(overlayEl)) return overlayEl;
+
+  overlayEl = document.createElement('div');
+  overlayEl.id = 'lni-sheet-overlay';
+  overlayEl.setAttribute('data-lni-ignore', '1');
+  overlayEl.hidden = true;
+  overlayEl.innerHTML = `
+    <div class="lni-bottom-sheet">
+      <div class="lni-sheet-handle"></div>
+      <div class="lni-sheet-header">
+        <div class="lni-sheet-title-wrap">
+          <div class="lni-sheet-title">
+            <i class="fa-solid fa-palette"></i>
+            <span>CN的文生图插件</span>
+          </div>
+          <div class="lni-sheet-sub" id="lni-sheet-sub-text"></div>
+        </div>
+        <div class="lni-header-right">
+          <button type="button" id="lni-header-gallery-btn" class="lni-header-pill-btn" aria-label="打开生图图库">
+            <i class="fa-solid fa-images"></i>
+            <span>图库</span>
+          </button>
+          <button type="button" id="lni-header-quota-pill" class="lni-quota-pill">
+            <i class="fa-solid fa-bolt"></i>
+            <span>点击测电</span>
+          </button>
+          <button type="button" id="lni-sheet-close" class="lni-icon-close" aria-label="关闭工作台">✕</button>
+        </div>
+      </div>
+      <div class="lni-tabs">
+        <button type="button" class="lni-tab-btn" data-lni-tab="control">总控与排版</button>
+        <button type="button" class="lni-tab-btn" data-lni-tab="styles">画风串库</button>
+        <button type="button" class="lni-tab-btn" data-lni-tab="endpoints">角色与接口</button>
+      </div>
+      <div class="lni-sheet-body"></div>
+    </div>
+  `;
+
+  overlayEl.addEventListener('click', (e) => {
+    if (e.target === overlayEl) closeWorkbenchDrawer();
+  });
+
+  overlayEl.querySelectorAll('.lni-tabs [data-lni-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextTab = btn.getAttribute('data-lni-tab');
+      if (!nextTab || nextTab === activeTab) return;
+      activeTab = nextTab;
+      renderWorkbenchContent({ resetScroll: true });
+    });
+  });
+
+  overlayEl.querySelector('#lni-header-gallery-btn')?.addEventListener('click', () => {
+    closeWorkbenchDrawer();
+    galleryOpener?.({ source: 'chat' });
+  });
+
+  overlayEl.querySelector('#lni-header-quota-pill')?.addEventListener('click', async () => {
+    await triggerQuotaProbe();
+  });
+
+  overlayEl.querySelector('#lni-sheet-close')?.addEventListener('click', closeWorkbenchDrawer);
+
+  document.body.appendChild(overlayEl);
+  return overlayEl;
+}
+
+export function renderWorkbenchContent({ resetScroll = false } = {}) {
   if (!overlayEl) return;
   const settings = getSettings();
-  const activeStyle = getActiveStyle(settings);
-  const quota = getCachedQuota();
+  updateWorkbenchHeader(settings);
 
   const bodyHtml =
     activeTab === 'styles'
@@ -853,53 +959,23 @@ function renderWorkbenchContent() {
         ? renderEndpointsTab(settings)
         : renderControlTab(settings);
 
-  const sheet = overlayEl.querySelector('.lni-bottom-sheet');
-  sheet.innerHTML = `
-    <div class="lni-sheet-handle"></div>
-    <div class="lni-sheet-header">
-      <div class="lni-sheet-title-wrap">
-        <div class="lni-sheet-title">
-          <i class="fa-solid fa-palette"></i>
-          <span>🎨 CN的文生图插件</span>
-        </div>
-        <div class="lni-sheet-sub">${escapeHtml(activeStyle.name)} · 每楼 ${settings.imagesPerFloor} 张</div>
-      </div>
-      <div class="lni-header-right">
-        <button type="button" id="lni-header-quota-pill" class="${getQuotaPillClass(quota, settings)}">
-          <i class="fa-solid fa-bolt"></i>
-          <span>${escapeHtml(formatQuotaBadgeText(quota))}</span>
-        </button>
-        <button type="button" id="lni-sheet-close" class="lni-icon-close" aria-label="关闭工作台">✕</button>
-      </div>
-    </div>
-    <div class="lni-tabs">
-      <button type="button" class="lni-tab-btn ${activeTab === 'control' ? 'is-active' : ''}" data-lni-tab="control">总控与排版</button>
-      <button type="button" class="lni-tab-btn ${activeTab === 'styles' ? 'is-active' : ''}" data-lni-tab="styles">画风串库</button>
-      <button type="button" class="lni-tab-btn ${activeTab === 'endpoints' ? 'is-active' : ''}" data-lni-tab="endpoints">角色与接口</button>
-    </div>
-    <div class="lni-sheet-body">${bodyHtml}</div>
-  `;
-
-  bindSheetEvents(sheet);
+  const bodyEl = overlayEl.querySelector('.lni-sheet-body');
+  if (!bodyEl) return;
+  const prevScrollTop = bodyEl.scrollTop;
+  bodyEl.innerHTML = bodyHtml;
+  bindBodyEvents(bodyEl);
+  bodyEl.scrollTop = resetScroll ? 0 : prevScrollTop;
 }
 
 export function openWorkbenchDrawer(tab = null) {
   if (typeof document === 'undefined') return;
+  const wasClosed = !overlayEl || overlayEl.hidden;
+  const tabChanged = Boolean(tab && tab !== activeTab);
   if (tab) activeTab = tab;
 
-  if (!overlayEl || !document.body.contains(overlayEl)) {
-    overlayEl = document.createElement('div');
-    overlayEl.id = 'lni-sheet-overlay';
-    overlayEl.setAttribute('data-lni-ignore', '1');
-    overlayEl.innerHTML = '<div class="lni-bottom-sheet"></div>';
-    overlayEl.addEventListener('click', (e) => {
-      if (e.target === overlayEl) closeWorkbenchDrawer();
-    });
-    document.body.appendChild(overlayEl);
-  }
-
+  ensureWorkbenchShell();
   overlayEl.hidden = false;
-  renderWorkbenchContent();
+  renderWorkbenchContent({ resetScroll: tabChanged || (wasClosed && Boolean(tab)) });
 }
 
 export function closeWorkbenchDrawer() {
