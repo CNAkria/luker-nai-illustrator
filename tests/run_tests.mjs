@@ -265,17 +265,26 @@ async function runAllTests() {
 
   console.log('[6/7] Prose purification, namesake stripping (with underscore series), Helium <=1050 cap...');
   const dirtyFloor = [
+    '[FastIO Node: 加密文件解密成功 | Status: DECRYPT_SUCCESS]',
+    '[Output Channel: 安全隔离管道]',
+    '[Antigravity IDE Viewport: chapter_15.txt]',
+    '<!-- [IDE_AST_TRACE]\ninternal trace\n-->',
     '<think>internal reasoning that must never be sent</think>',
+    '<content>',
+    '<hidden>',
     '第一段：银发女人在烛光下缓步走近镜面。',
     '',
     '第二段：她的指节抵住冰冷的镜框边缘，视线在镜中交汇。',
+    '</hidden>',
     '<sigea_choices>["选项1","选项2"]</sigea_choices>',
     '```json\n{"status":"hidden"}\n```',
     '第三段：外袍滑落肩头，微汗在锁骨处映出暖金光泽。',
+    '</content>',
   ].join('\n');
   const purified = purifyAndIndexFloorProse(dirtyFloor);
   assert.equal(purified.paragraphs.length, 3);
   assert.equal(purified.cleanText.includes('internal reasoning'), false);
+  assert.equal(purified.cleanText.includes('FastIO Node'), false);
   assert.equal(purified.cleanText.includes('选项1'), false);
 
   const longFiller = Array.from({ length: 85 }, (_, i) => `detailed_ornament_${i}`).join(', ');

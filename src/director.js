@@ -52,9 +52,36 @@ export function purifyAndIndexFloorProse(rawMes) {
   const source = String(rawMes ?? '');
   let cleaned = source;
 
-  cleaned = cleaned.replace(/<(think|thinking|thought|hidden)\b[^>]*>[\s\S]*?<\/\1>/gi, '\n');
+  cleaned = cleaned.replace(/【(?:LAST|HISTORICAL)_USER_INPUT】/g, '\n');
+  cleaned = cleaned.replace(/<!--[\s\S]*?(?:-->|$)/g, '\n');
+  cleaned = cleaned.replace(/<(think|thinking|thought|talk)\b[^>]*>[\s\S]*?<\/\1>/gi, '\n');
+  cleaned = cleaned.replace(/^[\s\S]*<\/(?:think|thinking|thought)\s*>/i, '\n');
+  cleaned = cleaned.replace(/^[ \t]*\[FastIO Node:[^\r\n]*\][ \t]*\r?\n?/gim, '\n');
+  cleaned = cleaned.replace(/^[ \t]*\[Output Channel:[^\r\n]*\][ \t]*\r?\n?/gim, '\n');
+  cleaned = cleaned.replace(/^[ \t]*\[Antigravity IDE[^\r\n]*\][ \t]*\r?\n?/gim, '\n');
+
+  // Extract <content> story body when Kunlun ATE wraps the chapter inside <content>...</content>
+  const contentMatches = [...cleaned.matchAll(/<content(?:\s[^>]*)?>([\s\S]*?)(?:<\/content>|$)/gi)];
+  if (contentMatches.length > 0) {
+    const extracted = contentMatches.map((m) => m[1]).join('\n\n').trim();
+    if (extracted) {
+      cleaned = extracted;
+    }
+  }
+
+  // Unwrap <hidden>...</hidden> (Kunlun ATE uses <hidden> to wrap Level 3/4 explicit story prose, never delete its inner text)
+  cleaned = cleaned.replace(/<hidden(?:\s[^>]*)?>([\s\S]*?)<\/hidden>/gi, '\n$1\n');
+  cleaned = cleaned.replace(/<\/?hidden(?:\s[^>]*)?>/gi, '\n');
+
+  // Strip non-story companion/status widgets
   cleaned = cleaned.replace(/<sigea_[\w-]+[^>]*>[\s\S]*?<\/sigea_[\w-]+>/gi, '\n');
-  cleaned = cleaned.replace(/<!--[\s\S]*?-->/g, '\n');
+  cleaned = cleaned.replace(/<(sumUp|pose|status)\b[^>]*>[\s\S]*?<\/\1>/gi, '\n');
+  cleaned = cleaned.replace(
+    /(?:<|&lt;|⟦SGB1:)(?:choices|行动选项)(?:>|&gt;|⟧)[\s\S]*?(?:(?:<\/|&lt;\/|⟦\/SGB1:)(?:choices|行动选项)(?:>|&gt;|⟧)|$)/gi,
+    '\n'
+  );
+  cleaned = cleaned.replace(/:::route-back[\s\S]*?:::/gi, '\n');
+  cleaned = cleaned.replace(/\[莉莉丝\][\s\S]*?\[\/莉莉丝\]/g, '\n');
   cleaned = cleaned.replace(/```[\s\S]*?```/g, '\n');
   cleaned = cleaned.replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, '\n');
   cleaned = cleaned.replace(/<img\b[^>]*>/gi, '\n');
@@ -274,7 +301,10 @@ export function parseSsePayload(sseText) {
 }
 
 export function extractJsonPayload(rawText) {
-  const text = String(rawText || '').trim();
+  const text = String(rawText || '')
+    .replace(/<(thought|thinking|think)(?:\s[^>]*)?>[\s\S]*?<\/\1>/gi, '')
+    .replace(/^[\s\S]*<\/(?:thought|thinking|think)\s*>/i, '')
+    .trim();
   if (!text) {
     throw new Error('分镜模型返回内容为空');
   }
@@ -494,6 +524,7 @@ export async function requestDirectorLlm({
       messages,
       stream: true,
       temperature: 0.7,
+      max_tokens: 8192,
     };
     if (effort) {
       payload.reasoning_effort = effort;
