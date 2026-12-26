@@ -6,9 +6,11 @@ import {
   normalizeBaseUrl,
   sanitizeFolderName,
 } from './config.js';
+import { pruneContradictoryCharNeg } from './director.js';
 import { extractFirstPngFromZipOrRaw, splitTopLevelTags, uint8ToBase64 } from './zip_png.js';
 
 const MULTI_GIRL_UC_EXEMPT_TOKENS = new Set([
+  '2girls',
   'multiple girls',
   '3girls',
   '4girls',
@@ -71,13 +73,97 @@ export function assembleNaiPrompts({
 } = {}) {
   const prefix = String(effectiveStyle?.prefixPrompt || '').trim();
   const suffix = String(effectiveStyle?.suffixPrompt || '').trim();
+  const isV4MultiChar =
+    settings?.promptAssemblyMode === 'v4_multi_char' &&
+    shot &&
+    !shot._manualPromptOverride &&
+    Boolean(
+      shot.cameraAndScene ||
+        (Array.isArray(shot.charCaptions) && shot.charCaptions.length > 0)
+    );
   const isFiveSlot =
+    !isV4MultiChar &&
     settings?.promptAssemblyMode === 'agy_five_slot' &&
     shot &&
     Boolean(shot.camera || shot.characters || shot.action || shot.outfitProps);
 
   let fullPrompt = '';
-  if (isFiveSlot) {
+  let charCaptions = [];
+  let charNegativeCaptions = [];
+  let fullUc = String(effectiveStyle?.negativePrompt || '').trim();
+
+  if (isV4MultiChar) {
+    const ratingTag = shot.isExplicit ? 'nsfw' : 'sensual';
+    const isV5 =
+      effectiveStyle?.engine === 'v5' ||
+      /diffusion-5/i.test(String(effectiveStyle?.model || ''));
+    const camScene = cleanSlot(shot.cameraAndScene || '', false);
+
+    let prefixWithRating = '';
+    if (isV5 && /^\s*fur\s+dataset\s*,?\s*/i.test(prefix)) {
+      const restPrefix = prefix.replace(/^\s*fur\s+dataset\s*,?\s*/i, '').trim();
+      prefixWithRating = ['fur dataset', injectRatingIntoPrefix(restPrefix, ratingTag)]
+        .filter(Boolean)
+        .join(', ');
+    } else {
+      prefixWithRating = injectRatingIntoPrefix(prefix, ratingTag);
+    }
+
+    fullPrompt = [prefixWithRating, camScene ? `1.22::${camScene}::` : '', suffix]
+      .filter(Boolean)
+      .join(', ');
+
+    const validChars = (Array.isArray(shot.charCaptions) ? shot.charCaptions : []).filter(
+      (c) => c && typeof c.caption === 'string' && c.caption.trim().length > 0
+    );
+    charCaptions = validChars.map((c) => ({
+      char_caption: cleanSlot(c.caption, false),
+      centers: [{ x: 0.5, y: 0.5 }],
+    }));
+    charNegativeCaptions = validChars.map((c) => ({
+      char_caption: pruneContradictoryCharNeg(c.caption, cleanSlot(c.neg || '', true)),
+      centers: [{ x: 0.5, y: 0.5 }],
+    }));
+
+    const allPos = [
+      shot.cameraAndScene || '',
+      ...validChars.map((c) => c.caption || ''),
+      scenePrompt || '',
+    ].join(', ');
+
+    if (/\b(?:2girls|3girls|4girls|5girls|6\+girls|multiple[ _]girls|group)\b/i.test(allPos)) {
+      fullUc = stripMultiGirlTagsFromUc(fullUc);
+    } else if (/\b1girl\b/i.test(allPos)) {
+      const extraGirls = [];
+      if (!/\b2girls\b/i.test(fullUc)) extraGirls.push('2girls');
+      if (!/\bmultiple[ _]girls\b/i.test(fullUc)) extraGirls.push('multiple girls');
+      if (extraGirls.length > 0) {
+        fullUc = fullUc ? `${fullUc}, ${extraGirls.join(', ')}` : extraGirls.join(', ');
+      }
+    }
+
+    if (
+      /\b(?:fellatio|deepthroat|deep throat|oral sex|penis in mouth)\b/i.test(allPos) &&
+      !/\b(?:69|cunnilingus)\b/i.test(allPos)
+    ) {
+      const antiFlip = [];
+      if (!/(?<![0-9])69(?![0-9])/.test(fullUc)) antiFlip.push('69');
+      if (!/\bcunnilingus\b/i.test(fullUc)) antiFlip.push('cunnilingus');
+      if (antiFlip.length > 0) {
+        fullUc = fullUc ? `${fullUc}, ${antiFlip.join(', ')}` : antiFlip.join(', ');
+      }
+    }
+
+    const antiPip = 'zoom layer, inset, picture-in-picture, cutout, horizontal split, two panels';
+    if (!/\bpicture-in-picture\b/i.test(fullUc)) {
+      fullUc = fullUc ? `${fullUc}, ${antiPip}` : antiPip;
+    }
+
+    const cleanSceneNeg = cleanSlot(shot.sceneNeg || '', true);
+    if (cleanSceneNeg) {
+      fullUc = fullUc ? `${fullUc}, ${cleanSceneNeg}` : cleanSceneNeg;
+    }
+  } else if (isFiveSlot) {
     const ratingTag = shot.isExplicit ? 'nsfw' : 'sensual';
     const cam = cleanSlot(shot.camera, true);
     const chars = cleanSlot(shot.characters, true);
@@ -129,20 +215,16 @@ export function assembleNaiPrompts({
         .filter(Boolean)
         .join(', ');
     }
+
+    const subjectText = `${shot?.characters || ''}, ${scenePrompt || ''}`;
+    if (/\b(?:2girls|3girls|4girls|multiple[ _]girls)\b/i.test(subjectText)) {
+      fullUc = stripMultiGirlTagsFromUc(fullUc);
+    }
   } else {
     fullPrompt = [prefix, scenePrompt, suffix]
       .map((s) => String(s || '').trim())
       .filter(Boolean)
       .join(', ');
-  }
-
-  let fullUc = String(effectiveStyle?.negativePrompt || '').trim();
-  const subjectText = `${shot?.characters || ''}, ${scenePrompt || ''}`;
-  if (
-    settings?.promptAssemblyMode === 'agy_five_slot' &&
-    /\b(?:2girls|3girls|4girls|multiple[ _]girls)\b/i.test(subjectText)
-  ) {
-    fullUc = stripMultiGirlTagsFromUc(fullUc);
   }
 
   if (settings?.enhanceCharacterAndPurify === true && !/胡/.test(String(floorText || ''))) {
@@ -153,7 +235,7 @@ export function assembleNaiPrompts({
     }
   }
 
-  return { fullPrompt, fullUc };
+  return { fullPrompt, fullUc, charCaptions, charNegativeCaptions };
 }
 
 const FORBIDDEN_ANLAS_FIELDS = [
@@ -346,7 +428,14 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function buildNaiRequestBody(effectiveStyle, fullPrompt, fullUc, safeParams) {
+export function buildNaiRequestBody(
+  effectiveStyle,
+  fullPrompt,
+  fullUc,
+  safeParams,
+  charCaptions = [],
+  charNegativeCaptions = []
+) {
   const isV5 =
     effectiveStyle.engine === 'v5' ||
     /diffusion-5/i.test(String(effectiveStyle.model || ''));
@@ -375,7 +464,7 @@ function buildNaiRequestBody(effectiveStyle, fullPrompt, fullUc, safeParams) {
     v4_prompt: {
       caption: {
         base_caption: fullPrompt,
-        char_captions: [],
+        char_captions: Array.isArray(charCaptions) ? charCaptions : [],
       },
       use_coords: false,
       use_order: true,
@@ -383,7 +472,7 @@ function buildNaiRequestBody(effectiveStyle, fullPrompt, fullUc, safeParams) {
     v4_negative_prompt: {
       caption: {
         base_caption: fullUc,
-        char_captions: [],
+        char_captions: Array.isArray(charNegativeCaptions) ? charNegativeCaptions : [],
       },
       legacy_uc: false,
     },
@@ -448,6 +537,7 @@ export async function generateIllustrationWithNai({
   mesId = 0,
   swipeId = 0,
   shotIndex = 1,
+  onProgressNote = null,
   ctx = getContextSafe(),
   fetchImpl = globalThis.fetch,
 }) {
@@ -499,7 +589,7 @@ export async function generateIllustrationWithNai({
       settings?.zeroAnlasLock !== false
     );
 
-    const { fullPrompt, fullUc } = assembleNaiPrompts({
+    const { fullPrompt, fullUc, charCaptions, charNegativeCaptions } = assembleNaiPrompts({
       effectiveStyle,
       scenePrompt,
       shot,
@@ -507,15 +597,26 @@ export async function generateIllustrationWithNai({
       floorText,
     });
 
-    const body = buildNaiRequestBody(effectiveStyle, fullPrompt, fullUc, safeParams);
+    const body = buildNaiRequestBody(
+      effectiveStyle,
+      fullPrompt,
+      fullUc,
+      safeParams,
+      charCaptions,
+      charNegativeCaptions
+    );
 
     const retryDelays = [2500, 5000];
+    const quotaWaitMs = Math.max(0, Number(settings?._quotaWaitMs ?? 62000));
+    let quotaWaitsUsed = 0;
+    let normalRetriesUsed = 0;
     let lastError = null;
     let rawBuffer = null;
 
-    for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+    while (true) {
+      let res;
       try {
-        const res = await fetchImpl(`${base}/ai/generate-image`, {
+        res = await fetchImpl(`${base}/ai/generate-image`, {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${key}`,
@@ -524,23 +625,40 @@ export async function generateIllustrationWithNai({
           },
           body: JSON.stringify(body),
         });
-
-        if (res.ok) {
-          rawBuffer = await res.arrayBuffer();
-          break;
-        }
-
-        const errText = await res.text().catch(() => '');
-        const retryable = [429, 502, 503, 504].includes(res.status);
-        lastError = new Error(`NAI 生图接口返回 HTTP ${res.status}${errText ? `: ${errText.slice(0, 140)}` : ''}`);
-        if (!retryable || attempt === retryDelays.length) {
-          throw lastError;
-        }
       } catch (err) {
         lastError = err;
-        if (attempt === retryDelays.length) throw err;
+        if (normalRetriesUsed >= retryDelays.length) throw err;
+        await sleep(retryDelays[normalRetriesUsed]);
+        normalRetriesUsed += 1;
+        continue;
       }
-      await sleep(retryDelays[attempt]);
+
+      if (res.ok) {
+        rawBuffer = await res.arrayBuffer();
+        break;
+      }
+
+      const errText = await res.text().catch(() => '');
+      if (
+        res.status === 503 &&
+        /QUOTA_VERIFICATION_WAIT|60\s*秒/i.test(errText) &&
+        quotaWaitsUsed < 2
+      ) {
+        quotaWaitsUsed += 1;
+        onProgressNote?.('官方额度核验等待中，约 60 秒后自动继续');
+        await sleep(quotaWaitMs);
+        continue;
+      }
+
+      const retryable = [429, 502, 503, 504].includes(res.status);
+      lastError = new Error(
+        `NAI 生图接口返回 HTTP ${res.status}${errText ? `: ${errText.slice(0, 140)}` : ''}`
+      );
+      if (!retryable || normalRetriesUsed >= retryDelays.length) {
+        throw lastError;
+      }
+      await sleep(retryDelays[normalRetriesUsed]);
+      normalRetriesUsed += 1;
     }
 
     if (!rawBuffer) {
@@ -567,6 +685,8 @@ export async function generateIllustrationWithNai({
       seed: actualSeed,
       fullPrompt,
       negativePrompt: fullUc,
+      charCaptions,
+      charNegativeCaptions,
     };
   });
 }

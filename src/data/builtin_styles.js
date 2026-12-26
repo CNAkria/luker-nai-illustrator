@@ -243,8 +243,8 @@ export const BUILTIN_STYLES = [
     "engine": "v45",
     "model": "nai-diffusion-4-5-full",
     "pairedFallbackId": "giver-v45-25d",
-    "description": "提取自 Giver 画风研究串（BM94199 + Ruanjia + Nixeu + Rella）：高级柔雾低饱和微写实妆容风，0% 周常耗电。",
-    "prefixPrompt": "1.2::exquisite makeup, stunning face, official art style::, 3.2::3d, realistic, photorealistic::, 0.65::oda_non::, 1.75::bm94199::, 1.35::ruanjia::, 1.05::wo_jiushi_kanbudong::, 1.05::artist:seven_(sixplusone)::, 0.8::nixeu::, 0.93::artist:rella::, desaturated, muted colors, soft lighting",
+    "description": "提取自 Giver 画风研究串（Ruanjia + Nixeu + Rella + Seven）：高级柔雾低饱和微写实妆容风，0% 周常耗电。",
+    "prefixPrompt": "1.2::exquisite makeup, stunning face, official art style::, 3.2::3d, realistic, photorealistic::, 0.65::oda_non::, 1.35::ruanjia::, 1.05::wo_jiushi_kanbudong::, 1.05::artist:seven_(sixplusone)::, 0.8::nixeu::, 0.93::artist:rella::, desaturated, muted colors, soft lighting",
     "suffixPrompt": "location, very aesthetic, masterpiece, no text",
     "negativePrompt": "lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, logo, too many watermarks, negative space, blank page, text, speech bubble, dialogue, watermark, signature, username, artist name, bad anatomy, bad hands, bad feet, extra digits, fewer digits, extra fingers, fused fingers, extra limbs, missing limbs, blurry, unfinished, split screen, comic panels, 4koma, frame, border",
     "params": {

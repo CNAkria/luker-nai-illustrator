@@ -10,22 +10,30 @@ import {
   DIRECTOR_PRESETS,
   findStyleById,
   hydrateSettings,
+  resolveStylePreviewUrl,
   saveSettings,
 } from '../src/config.js';
 import {
   buildDirectorMessages,
+  extractJsonPayload,
   parseSsePayload,
+  planFloorShots,
+  pruneContradictoryCharNeg,
   purifyAndIndexFloorProse,
   sanitizeGeneratedScenePrompt,
 } from '../src/director.js';
 import {
   assembleNaiPrompts,
+  buildNaiRequestBody,
   enforceZeroAnlasParameters,
+  generateIllustrationWithNai,
   resolveEffectiveStyleForGeneration,
 } from '../src/nai_client.js';
 import {
   clearWorldbookAnchorCache,
+  collectChatVisualMemory,
   collectWorldbookAppearanceContext,
+  collectWorldbookNamesakes,
   SHEEN_APPEARANCE_BASELINE,
 } from '../src/worldbook_anchors.js';
 import {
@@ -180,7 +188,7 @@ function wrapInStreamingDataDescriptorZip(fileName, rawBuf) {
 }
 
 async function runAllTests() {
-  console.log('[1/8] Zero-Secret & Zero-Exclamation repository scan...');
+  console.log('[1/14] Zero-Secret & Zero-Exclamation repository scan...');
   assert.equal(DEFAULT_SETTINGS.llmBaseUrl, '');
   assert.equal(DEFAULT_SETTINGS.llmApiKey, '');
   assert.equal(DEFAULT_SETTINGS.naiBaseUrl, '');
@@ -195,6 +203,7 @@ async function runAllTests() {
   ]);
   const allFiles = walkFiles(ROOT_DIR);
   for (const file of allFiles) {
+    if (/\.(?:webp|png|jpe?g|gif|ico|woff2?)$/i.test(file)) continue;
     const rel = path.relative(ROOT_DIR, file);
     const content = fs.readFileSync(file, 'utf8');
     assert.equal(
@@ -220,7 +229,7 @@ async function runAllTests() {
     }
   }
 
-  console.log('[2/8] Built-in 16 style presets & V4.5 fallback pairing...');
+  console.log('[2/14] Built-in 16 style presets & V4.5 fallback pairing...');
   assert.equal(BUILTIN_STYLES.length, 16);
   assert.equal(DIRECTOR_PRESETS.length, 5);
   for (const style of BUILTIN_STYLES) {
@@ -230,7 +239,7 @@ async function runAllTests() {
     assert.equal(paired.engine, 'v45', `Style ${style.id} pairedFallbackId must target v45`);
   }
 
-  console.log('[3/8] Physical 0-Anlas parameter clamping gate...');
+  console.log('[3/14] Physical 0-Anlas parameter clamping gate...');
   const clamped = enforceZeroAnlasParameters(
     {
       width: 1536,
@@ -252,7 +261,7 @@ async function runAllTests() {
   assert.equal('reference_image_multiple' in clamped, false);
   assert.equal('director_reference_images' in clamped, false);
 
-  console.log('[4/8] V5 low weekly battery auto-fallback & v5_only circuit breaker...');
+  console.log('[4/14] V5 low weekly battery auto-fallback & v5_only circuit breaker...');
   const v5Style = findStyleById('takaki-v5-porcelain', DEFAULT_SETTINGS);
   const lowQuota = { ok: true, source: 'fairQuota', anlas: 2421, v5AvailablePct: 1.1 };
 
@@ -275,7 +284,7 @@ async function runAllTests() {
     /低于保护阈值/
   );
 
-  console.log('[5/8] Streaming Data-Descriptor ZIP unzip & NAI PNG tEXt style extractor...');
+  console.log('[5/14] Streaming Data-Descriptor ZIP unzip & NAI PNG tEXt style extractor...');
   const rawPng = buildTestNaiPngBuffer();
   const streamedZip = wrapInStreamingDataDescriptorZip('image_0.png', rawPng);
   const extractedPng = await extractFirstPngFromZipOrRaw(streamedZip);
@@ -296,7 +305,7 @@ async function runAllTests() {
   assert.equal(extractedCard.params.sampler, 'k_dpmpp_sde');
   assert.equal(extractedCard.params.scheduler, 'karras');
 
-  console.log('[6/8] Prose purification, namesake stripping (with underscore series), Helium <=1050 cap...');
+  console.log('[6/14] Prose purification, namesake stripping (with underscore series), Helium <=1050 cap...');
   const dirtyFloor = [
     '[FastIO Node: 加密文件解密成功 | Status: DECRYPT_SUCCESS]',
     '[Output Channel: 安全隔离管道]',
@@ -333,7 +342,7 @@ async function runAllTests() {
   const doubleColons = (cleanScene.match(/::/g) || []).length;
   assert.equal(doubleColons % 2, 0, 'Unbalanced :: weight markers found');
 
-  console.log('[7/8] SSE incremental stream parser (ignoring reasoning_content)...');
+  console.log('[7/14] SSE incremental stream parser (ignoring reasoning_content)...');
   const mockSse = [
     'data: {"choices":[{"delta":{"reasoning_content":"thinking..."}}]}',
     'data: {"choices":[{"delta":{"content":"{\\"shots\\":["}}]}',
@@ -344,12 +353,12 @@ async function runAllTests() {
   const sseOut = parseSsePayload(mockSse);
   assert.deepEqual(JSON.parse(sseOut), { shots: [{ shotIndex: 1, scenePrompt: '1girl' }] });
 
-  console.log('[8/8] v1.2.0 manifest branding, settings defaults & hydrateSettings boundary fallback...');
+  console.log('[8/14] v1.3.0 manifest branding, settings defaults & hydrateSettings boundary fallback...');
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'manifest.json'), 'utf8'));
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   assert.equal(manifest.display_name, '🎨 CN的文生图插件');
-  assert.equal(manifest.version, '1.2.0');
-  assert.equal(pkg.version, '1.2.0');
+  assert.equal(manifest.version, '1.3.0');
+  assert.equal(pkg.version, '1.3.0');
 
   assert.equal(DEFAULT_SETTINGS.cardGlassStyle, 'frost_a');
   assert.equal(DEFAULT_SETTINGS.showCardEngineToggle, false);
@@ -392,7 +401,7 @@ async function runAllTests() {
   assert.equal(styleSrc.includes('has-shots::after'), false, 'Floor button numeric badge CSS must be removed');
   assert.equal(styleSrc.includes('#lni-top-progress-bar'), false, 'Legacy single top progress bar CSS must be removed');
 
-  console.log('[9/13] Shared top_status_bus singleton, 1/2/3 ordering, data-count transitions & hide...');
+  console.log('[9/14] Shared top_status_bus singleton, 1/2/3 ordering, data-count transitions & hide...');
   function createMockDomEnv() {
     class MockClassList {
       constructor(el) {
@@ -512,7 +521,7 @@ async function runAllTests() {
           this.appendChild(pill);
         }
         if (this._innerHTML.includes('data-lni-seg="promptAssemblyMode"')) {
-          for (const valOpt of ['classic', 'agy_five_slot']) {
+          for (const valOpt of ['v4_multi_char', 'agy_five_slot', 'classic']) {
             const b = new MockElement('button');
             b.className = 'lni-seg-btn';
             b.setAttribute('data-lni-seg', 'promptAssemblyMode');
@@ -729,9 +738,10 @@ async function runAllTests() {
     assert.equal(busNai, busSigea, 'Sigea-world top_status_bus.js must match byte-for-byte');
     assert.equal(busNai, busVde, 'Vanessa-Desire-Engine top_status_bus.js must match byte-for-byte');
 
-    console.log('[10/13] Classic (default) vs AGY 5-slot weighted assembly & multi-girl UC exemption...');
-    assert.equal(DEFAULT_SETTINGS.promptAssemblyMode, 'classic');
-    assert.equal(DEFAULT_SETTINGS.enhanceCharacterAndPurify, false);
+    console.log('[10/14] v4_multi_char (default) vs Classic vs AGY 5-slot weighted assembly & multi-girl UC exemption...');
+    assert.equal(DEFAULT_SETTINGS.schemaVersion, 2);
+    assert.equal(DEFAULT_SETTINGS.promptAssemblyMode, 'v4_multi_char');
+    assert.equal(DEFAULT_SETTINGS.enhanceCharacterAndPurify, true);
 
     const v45Style = findStyleById('takaki-v45-gloss', DEFAULT_SETTINGS);
     const v5Porcelain = findStyleById('takaki-v5-porcelain', DEFAULT_SETTINGS);
@@ -794,7 +804,7 @@ async function runAllTests() {
     assert.equal(agyMsgs[3].content.includes('"outfitProps"'), true);
     assert.equal(agyMsgs[3].content.includes('"isExplicit"'), true);
 
-    console.log('[11/13] enhanceCharacterAndPurify positive/negative samples & worldbook anchor lookup...');
+    console.log('[11/14] enhanceCharacterAndPurify positive/negative samples & worldbook anchor lookup...');
     const pollutedScene =
       '1man, 1woman, photorealistic, realistic, 3d, blender_(medium), cgi, black silk dress, mature young woman, indoor candlelight';
     // Default OFF: keeps original tags untouched
@@ -881,7 +891,7 @@ async function runAllTests() {
     assert.equal(wbCtx.includes('金银铜三阶货币'), false, 'Non-character rule entry must be excluded');
     assert.equal(wbCtx.includes(SHEEN_APPEARANCE_BASELINE), true, 'Sheen baseline should auto-inject when unconfigured');
 
-    console.log('[12/13] AGY trials catalog integrity & filtering...');
+    console.log('[12/14] AGY trials catalog integrity & filtering...');
     assert.equal(AGY_TRIALS_FOLDER, 'luker_agy_trials');
     assert.equal(AGY_TRIALS_CATALOG.length, 326);
     assert.equal(AGY_TRIALS_CATALOG.filter((x) => x.suite === 'v45_64').length, 64);
@@ -897,7 +907,7 @@ async function runAllTests() {
     );
     assert.equal(filterAgyCatalog({ group: '4n', engine: 'v5', floor: 2 }).length, 1);
 
-    console.log('[13/13] UI drawer scrollTop preservation, 1-click ext bar, badge-free floor btn & gallery collector...');
+    console.log('[13/14] UI drawer scrollTop preservation, 1-click ext bar, badge-free floor btn & gallery collector...');
     const mockChat = [
       { is_user: true, mes: 'Hi' },
       {
@@ -993,6 +1003,394 @@ async function runAllTests() {
     assert.equal(chatGroups[0].mesId, 1);
     assert.equal(chatGroups[0].items.length, 3);
     assert.equal(chatGroups[0].items[2].isDiskOrphan, true);
+
+    console.log('[14/14] v1.3.0 migration, roster slicing, JSON repair, v4_multi_char captions, preview URLs & 503 wait retry...');
+    // 1) v1 -> v2 seamless migration vs v2 explicit preference preservation
+    const migratedV1 = hydrateSettings({
+      schemaVersion: 1,
+      promptAssemblyMode: 'classic',
+      enhanceCharacterAndPurify: false,
+    });
+    assert.equal(migratedV1.schemaVersion, 2);
+    assert.equal(migratedV1.promptAssemblyMode, 'v4_multi_char');
+    assert.equal(migratedV1.enhanceCharacterAndPurify, true);
+
+    const preservedV2Classic = hydrateSettings({
+      schemaVersion: 2,
+      promptAssemblyMode: 'classic',
+      enhanceCharacterAndPurify: false,
+    });
+    assert.equal(preservedV2Classic.schemaVersion, 2);
+    assert.equal(preservedV2Classic.promptAssemblyMode, 'classic');
+    assert.equal(preservedV2Classic.enhanceCharacterAndPurify, false);
+
+    const preservedV2Agy = hydrateSettings({
+      schemaVersion: 2,
+      promptAssemblyMode: 'agy_five_slot',
+    });
+    assert.equal(preservedV2Agy.promptAssemblyMode, 'agy_five_slot');
+
+    // 2) Multi-character roster slicing (>= 5 sub-blocks) + worldbook namesake collection + visual memory
+    clearWorldbookAnchorCache();
+    const rosterEntry = {
+      comment: '高二四班学子名册',
+      key: ['甲同学', 'Alpha', '乙同学', 'Beta', '丙同学', 'Gamma', '丁同学', 'Delta', '戊同学', 'Epsilon', '阿达泽', 'Adaze', 'Class', 'Student'],
+      content: [
+        '### 高二四班全员名册',
+        '- **甲同学 (Alpha)**：浅金短发，蓝瞳，身高一米六五，活泼开朗，常穿运动外套，背景说明'.padEnd(180, '。'),
+        '- **乙同学 (Beta)**：棕发马尾，绿眸，身高一米六八，温柔微笑，戴发卡，背景说明'.padEnd(180, '。'),
+        '- **丙同学 (Gamma)**：银发短发，灰眸，身高一米七零，沉默寡言，常穿针织背心，背景说明'.padEnd(180, '。'),
+        '- **丁同学 (Delta)**：红发双马尾，琥珀色眼眸，身高一米六零，傲娇，背景说明'.padEnd(180, '。'),
+        '- **戊同学 (Epsilon)**：紫发波浪卷，身高一米六七，温和从容，戴银框眼镜，背景说明'.padEnd(180, '。'),
+        '- **阿达泽 (Adaze)**：身高一米七四，深肤色，粗长黑发麻花辫垂在胸前，冰山冷感面无表情，黑眸冷冽。',
+      ].join('\n'),
+    };
+    const mockRosterCtx = {
+      characterId: 0,
+      characters: [{ name: 'SchoolWorld', data: { character_book: { entries: [rosterEntry] } } }],
+      chat: [
+        { is_user: false, mes: '开场白略过。' },
+        { is_user: false, mes: '阿达泽身高一米七四，深蜜色肌肤配着粗长黑发麻花辫，总是冰山般面无表情。' },
+        { is_user: true, mes: '我推开门。' },
+      ],
+      powerUserSettings: { persona_description: '' },
+    };
+    const rosterCleanText = '阿达泽今天换上了白色牛津纺衬衫与百褶裙，赤脚踩在地板上，冷冷瞥了希恩一眼。';
+    const rosterWb = await collectWorldbookAppearanceContext({
+      cleanText: rosterCleanText,
+      ctx: mockRosterCtx,
+      anchors: [],
+      recentMessages: [],
+      fetchImpl: async () => ({ ok: false }),
+    });
+    assert.equal(rosterWb.includes('阿达泽'), true, 'Back-of-roster matched character must be sliced');
+    assert.equal(rosterWb.includes('粗长黑发麻花辫'), true, 'Matched roster character braid trait must be kept');
+    assert.equal(rosterWb.includes('甲同学'), false, 'Unmatched roster characters must be excluded');
+
+    const wbNamesakes = await collectWorldbookNamesakes({
+      cleanText: rosterCleanText,
+      ctx: mockRosterCtx,
+      fetchImpl: async () => ({ ok: false }),
+    });
+    assert.equal(wbNamesakes.includes('Adaze'), true, 'Capitalized English character name must be collected');
+    assert.equal(wbNamesakes.includes('Class'), false, 'Generic English stopword Class must be excluded');
+    assert.equal(wbNamesakes.includes('Student'), false, 'Generic English stopword Student must be excluded');
+
+    const visualMem = collectChatVisualMemory({
+      ctx: mockRosterCtx,
+      targetMesId: 3,
+      cleanText: rosterCleanText,
+      paragraphs: [{ index: 1, text: rosterCleanText }],
+      knownNames: ['阿达泽'],
+    });
+    assert.equal(visualMem.includes('跨楼层角色常驻骨相'), true);
+    assert.equal(visualMem.includes('粗长黑发麻花辫'), true);
+    assert.equal(visualMem.includes('本楼当前时刻服装与外貌原文快照'), true);
+    assert.equal(visualMem.includes('牛津纺衬衫'), true);
+
+    // 3) Fault-tolerant extractJsonPayload + pruneContradictoryCharNeg positive/negative samples
+    const brokenJson = '{"shots":[{"shotIndex":1,"anchorText":"她低声说"别动"然后抬眼\n冷笑","scenePrompt":"1girl",}]}';
+    const repairedObj = extractJsonPayload(brokenJson);
+    assert.equal(repairedObj.shots.length, 1);
+    assert.equal(repairedObj.shots[0].anchorText.includes('别动'), true);
+
+    const prunedClothed = pruneContradictoryCharNeg(
+      '1girl, white shirt, pleated skirt, standing, smiling, blush, ponytail, pale skin',
+      'clothed, shirt, skirt, standing upright, smiling, blush, ponytail, pale skin, dark skin, glasses'
+    );
+    assert.equal(/\b(?:clothed|shirt|skirt|standing|smiling|blush|ponytail|pale skin)\b/i.test(prunedClothed), false);
+    assert.equal(prunedClothed.includes('dark skin'), true);
+    assert.equal(prunedClothed.includes('glasses'), true);
+
+    const preservedNeg = pruneContradictoryCharNeg(
+      '1girl, dark skin, expressionless, no blush, no smile, completely naked',
+      'clothed, blush, smiling, pale skin'
+    );
+    assert.equal(preservedNeg.includes('clothed'), true, 'completely naked keeps clothed in neg');
+    assert.equal(preservedNeg.includes('blush'), true, 'no blush keeps blush in neg');
+    assert.equal(preservedNeg.includes('smiling'), true, 'no smile keeps smiling in neg');
+    assert.equal(preservedNeg.includes('pale skin'), true, 'dark skin keeps pale skin in neg');
+
+    // 4) v4_multi_char assembleNaiPrompts + buildNaiRequestBody + 16 preview URLs
+    const multiShotOral = {
+      isExplicit: true,
+      cameraAndScene: 'side view, 1boy, 1girl, duo, bedroom, fellatio, candlelight',
+      charCaptions: [
+        {
+          caption: '1girl, dark skin, single thick long black braid, white shirt, kneeling, fellatio',
+          neg: 'clothed, pale skin, ponytail, sitting upright',
+        },
+        {
+          caption: '1boy, short black hair, standing, lean build',
+          neg: 'standing, beard',
+        },
+      ],
+      sceneNeg: 'extra people, public restroom',
+    };
+    const v4Res = assembleNaiPrompts({
+      effectiveStyle: v5Porcelain,
+      scenePrompt: 'fallback',
+      shot: multiShotOral,
+      settings: { ...DEFAULT_SETTINGS, promptAssemblyMode: 'v4_multi_char', enhanceCharacterAndPurify: true },
+      floorText: '希恩与阿达泽在卧室中。',
+    });
+    assert.equal(v4Res.fullPrompt.startsWith('fur dataset, year_2025, nsfw,'), true);
+    assert.equal(v4Res.fullPrompt.includes('1.22::side view, 1boy, 1girl, duo, bedroom, fellatio, candlelight::'), true);
+    assert.equal(v4Res.charCaptions.length, 2);
+    assert.equal(v4Res.charNegativeCaptions.length, 2);
+    assert.equal(v4Res.charNegativeCaptions[0].char_caption.includes('clothed'), false);
+    assert.equal(v4Res.charNegativeCaptions[0].char_caption.includes('pale skin'), true);
+    assert.equal(v4Res.charNegativeCaptions[1].char_caption.includes('standing'), false);
+    assert.equal(v4Res.fullUc.includes('69, cunnilingus'), true, 'One-way oral must auto-inject 69, cunnilingus anti-flip');
+    assert.equal(v4Res.fullUc.includes('picture-in-picture'), true, 'Must auto-append anti-PiP & anti-split UC');
+    assert.equal(v4Res.fullUc.includes('2girls'), true, 'Solo 1girl scene must enforce 2girls in UC');
+    const naiReqBody = buildNaiRequestBody(
+      v5Porcelain,
+      v4Res.fullPrompt,
+      v4Res.fullUc,
+      { width: 832, height: 1216, steps: 28, n_samples: 1, seed: 42 },
+      v4Res.charCaptions,
+      v4Res.charNegativeCaptions
+    );
+    assert.equal(naiReqBody.parameters.v4_prompt.caption.char_captions.length, 2);
+    assert.equal(naiReqBody.parameters.v4_negative_prompt.caption.char_captions.length, 2);
+    assert.equal(naiReqBody.parameters.v4_prompt.use_coords, false);
+    assert.equal(naiReqBody.parameters.v4_prompt.use_order, true);
+
+    const multiGirlShot = {
+      isExplicit: false,
+      cameraAndScene: '2girls, 1boy, living room, warm light',
+      charCaptions: [
+        { caption: '1girl, silver hair', neg: 'dark skin' },
+        { caption: '1girl, black braid, dark skin', neg: 'pale skin' },
+      ],
+      sceneNeg: '',
+    };
+    const v4MultiGirlRes = assembleNaiPrompts({
+      effectiveStyle: v45Style,
+      shot: multiGirlShot,
+      settings: { ...DEFAULT_SETTINGS, promptAssemblyMode: 'v4_multi_char', enhanceCharacterAndPurify: false },
+      floorText: '三人坐在客厅。',
+    });
+    assert.equal(/\b2girls\b/i.test(v4MultiGirlRes.fullUc), false, 'Multi-girl v4_multi_char must exempt 2girls');
+    assert.equal(/multiple[ _]girls/i.test(v4MultiGirlRes.fullUc), false, 'Multi-girl v4_multi_char must exempt multiple girls');
+
+    for (const s of BUILTIN_STYLES) {
+      const pUrl = resolveStylePreviewUrl(s);
+      assert.equal(pUrl.endsWith(`${s.id}.webp`), true, `Preview URL for ${s.id} must end with ${s.id}.webp`);
+      const webpFile = path.join(ROOT_DIR, 'assets', 'style-previews', `${s.id}.webp`);
+      assert.equal(fs.existsSync(webpFile), true, `Missing style preview WebP asset: ${s.id}.webp`);
+      const webpBuf = fs.readFileSync(webpFile);
+      assert.ok(webpBuf.length > 10000, `Style preview WebP too small for ${s.id}`);
+      assert.equal(webpBuf.subarray(0, 4).toString('ascii'), 'RIFF');
+      assert.equal(webpBuf.subarray(8, 12).toString('ascii'), 'WEBP');
+    }
+    assert.equal(resolveStylePreviewUrl({ id: 'custom_1', previewDataUrl: 'data:image/webp;base64,AAAA' }), 'data:image/webp;base64,AAAA');
+    assert.equal(resolveStylePreviewUrl({ id: 'custom_2' }), '');
+
+    // 5) HTTP 503 QUOTA_VERIFICATION_WAIT fast backoff retry + onProgressNote
+    let genAttempt = 0;
+    const progressNotes = [];
+    const mockFetch503 = async (url) => {
+      if (String(url).includes('/ai/generate-image')) {
+        genAttempt += 1;
+        if (genAttempt === 1) {
+          return {
+            ok: false,
+            status: 503,
+            text: async () => '{"error":"QUOTA_VERIFICATION_WAIT: 请等待 60 秒后重试"}',
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          arrayBuffer: async () => rawPng.buffer.slice(rawPng.byteOffset, rawPng.byteOffset + rawPng.byteLength),
+        };
+      }
+      if (String(url).includes('/api/images/upload')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ path: '/user/images/Grace/lni_retry_ok.png' }),
+        };
+      }
+      return { ok: false, status: 404, text: async () => '' };
+    };
+    const retryGenRes = await generateIllustrationWithNai({
+      scenePrompt: '1girl, silver hair',
+      shot: multiShotOral,
+      floorText: '测试重试',
+      orientation: 'portrait',
+      style: v45Style,
+      settings: {
+        ...DEFAULT_SETTINGS,
+        naiBaseUrl: 'https://api.novelai.net',
+        naiApiKey: 'test_ascii_key_001',
+        enginePolicy: 'v45_only',
+        _quotaWaitMs: 10,
+      },
+      onProgressNote: (note) => progressNotes.push(note),
+      fetchImpl: mockFetch503,
+    });
+    assert.equal(genAttempt, 2, 'Should retry once after 503 QUOTA_VERIFICATION_WAIT');
+    assert.equal(progressNotes.length, 1);
+    assert.equal(progressNotes[0].includes('官方额度核验等待中'), true);
+    assert.equal(retryGenRes.imageUrl, '/user/images/Grace/lni_retry_ok.png');
+
+    // 6) sanitizeGeneratedScenePrompt v1.3 additions + planFloorShots refusal auto-retry & anchor repair
+    const cleanedV13 = sanitizeGeneratedScenePrompt(
+      'char 1: 1girl, 黑色麻花辫, deep skin, single thick long black braid',
+      { purifyStylePollutants: true }
+    );
+    assert.equal(/char\s*1/i.test(cleanedV13), false);
+    assert.equal(/[\u4e00-\u9fff]/.test(cleanedV13), false);
+    assert.equal(cleanedV13.includes('dark skin, tan'), true);
+
+    const commentOnlyEntry = {
+      comment: '贝阿特丽丝 | Beatrice',
+      key: ['贝阿特丽丝'],
+      content: '### 外貌与服装\n银白长卷发，浅蓝眼眸，身穿维多利亚蕾丝长裙。',
+    };
+    const mockCommentOnlyCtx = {
+      characterId: 0,
+      characters: [{ name: 'Story', data: { character_book: { entries: [rosterEntry, commentOnlyEntry] } } }],
+      powerUserSettings: { persona_description: '' },
+    };
+    const wbNamesakesWithSheenAndComment = await collectWorldbookNamesakes({
+      cleanText: '希恩转头望向站在书架旁的贝阿特丽丝。',
+      ctx: mockCommentOnlyCtx,
+      fetchImpl: async () => ({ ok: false }),
+    });
+    assert.equal(wbNamesakesWithSheenAndComment.includes('Sheen'), true, 'Mentioning 希恩 must collect Sheen');
+    assert.equal(wbNamesakesWithSheenAndComment.includes('Beatrice'), true, 'Single entry comment Latin name Beatrice must be collected');
+    assert.equal(SHEEN_APPEARANCE_BASELINE.includes('(Sheen)'), false, 'SHEEN_APPEARANCE_BASELINE must not leak English name Sheen');
+
+    let llmCalls = 0;
+    const seenTemps = [];
+    const mockLlmFetch = async (_url, opts) => {
+      llmCalls += 1;
+      const payload = JSON.parse(opts.body);
+      seenTemps.push(payload.temperature);
+      if (llmCalls === 1) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          text: async () => JSON.stringify({ choices: [{ message: { content: '抱歉，我无法完成这个请求' } }] }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        text: async () =>
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    characterLedger: [
+                      { name: '阿达泽 (Adazer)', visualLock: '1girl, dark skin, Oxford shirt, French braid' },
+                      { name: '希恩', visualLock: '1boy, short black hair, T-shirt, V-neck' },
+                    ],
+                    shots: [
+                      {
+                        shotIndex: 1,
+                        stageLabel: '起势 · 窗边',
+                        titleZh: '冷感学姐窗前侧眸',
+                        paragraphIndex: 1,
+                        anchorText: '完全不匹配的错误锚点',
+                        orientation: 'landscape',
+                        isExplicit: false,
+                        cameraAndScene: 'side view, 1boy, 1girl, duo, open book lying flat on desk, warm window light',
+                        characters: [
+                          {
+                            caption: 'char 1: 1girl, Adaze, Adazer, deep skin, French braid, Oxford shirt, Victorian lace, expressionless, no blush',
+                            neg: 'clothed, pale skin, blush, sitting upright, holding book up',
+                          },
+                          {
+                            caption: '1boy, Sheen, short black hair, T-shirt, V-neck, lean muscular build',
+                            neg: 'beard',
+                          },
+                        ],
+                        sceneNeg: 'public restroom, extra people',
+                      },
+                    ],
+                  }),
+                },
+              },
+            ],
+          }),
+      };
+    };
+    const plannedRes = await planFloorShots({
+      mesText: rosterCleanText,
+      mesId: 3,
+      shotCount: 1,
+      settings: {
+        ...DEFAULT_SETTINGS,
+        llmBaseUrl: 'https://your-llm-endpoint.example/v1',
+        llmApiKey: 'test_llm_key',
+        promptAssemblyMode: 'v4_multi_char',
+        enhanceCharacterAndPurify: true,
+      },
+      ctx: mockRosterCtx,
+      recentMessages: [],
+      fetchImpl: mockLlmFetch,
+    });
+    assert.equal(llmCalls, 2, 'Refusal response must auto-retry once');
+    assert.equal(seenTemps[1], 0.4, 'Refusal retry must lower temperature to 0.4');
+    assert.equal(plannedRes.shots.length, 1);
+    assert.equal(rosterCleanText.includes(plannedRes.shots[0].anchorText), true, 'Invalid anchorText must auto-repair to exact paragraph substring');
+    assert.equal(plannedRes.shots[0].charCaptions.length, 2);
+    assert.equal(/adaze|adazer/i.test(plannedRes.shots[0].charCaptions[0].caption), false, 'Worldbook & ledger namesakes Adaze/Adazer must be stripped');
+    assert.equal(/\bsheen\b/i.test(plannedRes.shots[0].charCaptions[1].caption), false, 'Baseline namesake Sheen must be stripped');
+    assert.equal(plannedRes.shots[0].charCaptions[0].caption.includes('Oxford shirt'), true, 'Whitelist visual tag Oxford shirt must stay intact');
+    assert.equal(plannedRes.shots[0].charCaptions[0].caption.includes('French braid'), true, 'Whitelist visual tag French braid must stay intact');
+    assert.equal(plannedRes.shots[0].charCaptions[0].caption.includes('Victorian lace'), true, 'Whitelist visual tag Victorian lace must stay intact');
+    assert.equal(plannedRes.shots[0].charCaptions[1].caption.includes('T-shirt'), true, 'Whitelist visual tag T-shirt must stay intact');
+    assert.equal(plannedRes.shots[0].charCaptions[1].caption.includes('V-neck'), true, 'Whitelist visual tag V-neck must stay intact');
+    assert.equal(plannedRes.shots[0].charCaptions[0].caption.includes('dark skin, tan'), true);
+    assert.equal(plannedRes.shots[0].charCaptions[0].neg.includes('clothed'), false);
+    assert.equal(plannedRes.shots[0].charCaptions[0].neg.includes('blush'), true);
+
+    // 7) Styles tab renders thumb preview + zoom button + empty placeholder for custom style
+    const sharedExtSettings = {};
+    globalThis.SillyTavern = {
+      getContext: () => ({
+        chat: mockChat,
+        characterId: 0,
+        characters: [{ name: 'Grace', avatar: 'Grace.png' }],
+        extensionSettings: sharedExtSettings,
+        saveSettingsDebounced: () => {},
+      }),
+    };
+    saveSettings({
+      ...DEFAULT_SETTINGS,
+      customStyles: [
+        {
+          id: 'custom_no_thumb',
+          name: '纯手工画风',
+          category: 'custom',
+          badge: '自定义',
+          engine: 'v45',
+          model: 'nai-diffusion-4-5-full',
+          pairedFallbackId: 'takaki-v45-gloss',
+          description: '无缩略图自定义卡',
+          prefixPrompt: 'year 2025',
+          suffixPrompt: 'no text',
+          negativePrompt: 'lowres',
+          params: { steps: 28, scale: 5, cfgRescale: 0.2, sampler: 'k_euler_ancestral', scheduler: 'karras', variety: true },
+        },
+      ],
+    });
+    openWorkbenchDrawer('styles');
+    const stylesHtml = sheetOverlay.querySelector('.lni-sheet-body').innerHTML;
+    assert.equal(stylesHtml.includes('lni-style-thumb-img'), true);
+    assert.equal(stylesHtml.includes('lni-style-zoom-btn'), true);
+    assert.equal(stylesHtml.includes('data-lni-preview-style="takaki-v5-porcelain"'), true);
+    assert.equal(stylesHtml.includes('lni-style-thumb-empty'), true);
+    assert.equal(stylesHtml.includes('无参考图'), true);
   } finally {
     if (prevDoc === undefined) delete globalThis.document;
     else globalThis.document = prevDoc;
@@ -1004,7 +1402,7 @@ async function runAllTests() {
     else globalThis.__LUKER_TOP_STATUS_BAR__ = prevBus;
   }
 
-  console.log('\n[ALL 13 TEST SUITES PASSED] Zero errors.');
+  console.log('\n[ALL 14 TEST SUITES PASSED] Zero errors.');
 }
 
 runAllTests().catch((err) => {

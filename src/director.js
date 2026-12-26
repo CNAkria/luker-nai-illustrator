@@ -6,7 +6,11 @@ import {
   normalizeBaseUrl,
   resolveDirectorRuntime,
 } from './config.js';
-import { collectWorldbookAppearanceContext } from './worldbook_anchors.js';
+import {
+  collectChatVisualMemory,
+  collectWorldbookAppearanceContext,
+  collectWorldbookNamesakes,
+} from './worldbook_anchors.js';
 import { splitTopLevelTags } from './zip_png.js';
 
 const FORBIDDEN_PROMPT_TOKENS = new Set([
@@ -92,10 +96,69 @@ function purifyWeightedOrPlainToken(token, { allowGenderNorm = true } = {}) {
   if (!normalized) return '';
   if (STYLE_POLLUTANT_TOKENS.has(normalized)) return '';
 
+  if (normalized === 'deep skin') {
+    return 'dark skin, tan';
+  }
+  if (/\bdeep[\s_]+skin\b/i.test(raw)) {
+    return raw.replace(/\bdeep[\s_]+skin\b/gi, 'dark skin, tan');
+  }
+
   if (allowGenderNorm && GENDER_AGE_REPLACEMENTS.has(normalized)) {
     return GENDER_AGE_REPLACEMENTS.get(normalized);
   }
   return raw;
+}
+
+const CLOTHING_POS_RE =
+  /\b(?:shirt|blouse|skirt|blazer|sweater|turtleneck|uniform|coat|jacket|dress|pants|trousers|pantyhose|tights|stockings|bodysuit|latex|bra|panties|swimsuit|bikini|robe)\b/i;
+
+export function pruneContradictoryCharNeg(posCaption, negCaption) {
+  const pos = String(posCaption || '');
+  const neg = String(negCaption || '').trim();
+  if (!neg) return '';
+
+  const deny = new Set();
+  if (CLOTHING_POS_RE.test(pos) && !/\bcompletely\s+naked\b/i.test(pos)) {
+    for (const t of ['clothed', 'clothes', 'shirt', 'skirt', 'pants', 'trousers', 'uniform', 'dress']) {
+      deny.add(t);
+    }
+  }
+  if (/\b(?:standing|walking)\b/i.test(pos)) {
+    deny.add('standing');
+    deny.add('standing upright');
+  }
+  if (/\b(?:sitting|seated)\b/i.test(pos)) {
+    deny.add('sitting');
+    deny.add('sitting upright');
+  }
+  if (/\b(?:smiling|gentle\s+smile)\b/i.test(pos) && !/\bno\s+smile\b/i.test(pos)) {
+    deny.add('smiling');
+    deny.add('smile');
+    deny.add('grin');
+  }
+  if (/\b(?:blush|flushed)\b/i.test(pos) && !/\bno\s+blush\b/i.test(pos)) {
+    deny.add('blush');
+    deny.add('blushing');
+    deny.add('flushed');
+  }
+  if (/\bponytail\b/i.test(pos)) {
+    deny.add('ponytail');
+  }
+  if (/\b(?:pale\s+skin|fair\s+skin)\b/i.test(pos)) {
+    deny.add('pale skin');
+    deny.add('fair skin');
+  }
+
+  if (deny.size === 0) return neg;
+  const tokens = splitTopLevelTags(neg);
+  const kept = [];
+  for (const tok of tokens) {
+    const norm = normalizeTokenBase(tok);
+    if (!norm) continue;
+    if (deny.has(norm)) continue;
+    kept.push(tok);
+  }
+  return kept.join(', ');
 }
 
 export function purifyAndIndexFloorProse(rawMes) {
@@ -241,7 +304,13 @@ export function sanitizeGeneratedScenePrompt(
     floorText = '',
   } = {}
 ) {
-  let working = fixWeightMarkers(String(rawPrompt || '').replace(/[\r\n]+/g, ', ').trim());
+  let working = fixWeightMarkers(
+    String(rawPrompt || '')
+      .replace(/[\r\n]+/g, ', ')
+      .replace(/^\(\s*char(?:acter)?\s*[123]\s*:\s*([^)]*)\)$/i, '$1')
+      .replace(/^\(?\s*char(?:acter)?\s*[123]\s*:\s*/i, '')
+      .trim()
+  );
   const rawTokens = splitTopLevelTags(working);
   const allowGenderNorm = !BEARD_UNCLE_HINT_RE.test(String(floorText || ''));
 
@@ -263,7 +332,12 @@ export function sanitizeGeneratedScenePrompt(
   const seen = new Set();
 
   for (let token of rawTokens) {
-    token = fixWeightMarkers(token).trim();
+    token = fixWeightMarkers(token)
+      .replace(/^\(?\s*char(?:acter)?\s*[123]\s*:\s*/i, '')
+      .replace(/[\u4e00-\u9fff\u3000-\u303f]+/g, ' ')
+      .replace(/\s{2,}/g, ' ')
+      .replace(/^[,\s]+|[,\s]+$/g, '')
+      .trim();
     if (!token) continue;
 
     if (nameRegexes.length > 0) {
@@ -362,6 +436,58 @@ export function parseSsePayload(sseText) {
   return content;
 }
 
+function repairJsonStringLiterals(input) {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  const len = input.length;
+
+  for (let i = 0; i < len; i += 1) {
+    const ch = input[i];
+    if (!inString) {
+      if (ch === '"') {
+        inString = true;
+      }
+      out += ch;
+      continue;
+    }
+
+    if (escaped) {
+      out += ch;
+      escaped = false;
+      continue;
+    }
+
+    if (ch === '\\') {
+      out += ch;
+      escaped = true;
+      continue;
+    }
+
+    if (ch === '\r' || ch === '\n' || ch === '\t') {
+      out += ' ';
+      continue;
+    }
+
+    if (ch === '"') {
+      let j = i + 1;
+      while (j < len && /\s/.test(input[j])) j += 1;
+      const nextCh = j < len ? input[j] : '';
+      if (nextCh === '' || nextCh === ':' || nextCh === ',' || nextCh === '}' || nextCh === ']') {
+        inString = false;
+        out += '"';
+      } else {
+        out += '\\"';
+      }
+      continue;
+    }
+
+    out += ch;
+  }
+
+  return out;
+}
+
 export function extractJsonPayload(rawText) {
   const text = String(rawText || '')
     .replace(/<(thought|thinking|think)(?:\s[^>]*)?>[\s\S]*?<\/\1>/gi, '')
@@ -396,8 +522,13 @@ export function extractJsonPayload(rawText) {
   if (start >= 0) {
     const end = candidate.lastIndexOf(endChar);
     if (end > start) {
-      const slice = candidate.slice(start, end + 1).replace(/,\s*([}\]])/g, '$1');
-      return JSON.parse(slice);
+      const slice = candidate.slice(start, end + 1);
+      try {
+        return JSON.parse(slice.replace(/,\s*([}\]])/g, '$1'));
+      } catch {
+        const repaired = repairJsonStringLiterals(slice).replace(/,\s*([}\]])/g, '$1');
+        return JSON.parse(repaired);
+      }
     }
   }
 
@@ -424,6 +555,8 @@ export function buildDirectorMessages({
   anchors = [],
   cardContext = '',
   worldbookContext = '',
+  visualMemoryContext = '',
+  prevUserContext = '',
   recentContext = '',
   runtime,
   promptAssemblyMode = 'classic',
@@ -432,6 +565,7 @@ export function buildDirectorMessages({
   const rollHash = generateRollHash();
   const maxChars = runtime?.maxPromptChars || 1650;
   const maxSubjects = runtime?.maxFocalSubjects || 3;
+  const isV4MultiChar = promptAssemblyMode === 'v4_multi_char';
   const isFiveSlot = promptAssemblyMode === 'agy_five_slot';
 
   const systemPrompt = [
@@ -458,6 +592,8 @@ export function buildDirectorMessages({
     anchorLines,
     cardContext ? `\n【角色卡摘要】\n${cardContext}` : '',
     worldbookContext ? `\n【激活世界书角色外貌参考】\n${disambiguateAdultCostumePhrases(worldbookContext)}` : '',
+    visualMemoryContext ? `\n${disambiguateAdultCostumePhrases(visualMemoryContext)}` : '',
+    prevUserContext ? `\n【本楼前置用户行动与指令】\n${disambiguateAdultCostumePhrases(prevUserContext)}` : '',
     recentContext ? `\n【前情承接摘要】\n${disambiguateAdultCostumePhrases(recentContext)}` : '',
     '\n【本楼待分镜正文段落（带编号）】',
     disambiguateAdultCostumePhrases(indexedText),
@@ -472,36 +608,50 @@ export function buildDirectorMessages({
 
   const purifyLine =
     purifyStylePollutants === true
-      ? '\n8. 严禁混入 photorealistic、realistic、3d、3d render、cgi、unreal engine、blender 等写实画风污染词；年轻男女主角一律使用 1boy / 1girl（除非原文明确描写胡须大叔）。'
+      ? '\n8. 严禁混入 photorealistic、realistic、3d、3d render、cgi、unreal engine、blender 等写实画风污染词；年轻男女主角一律使用 1boy / 1girl（除非原文明确描写胡须大叔）；深肤色一律写 dark skin, tan，禁止写 deep skin。'
       : '';
 
-  const specUserMsg = isFiveSlot
+  const specUserMsg = isV4MultiChar
     ? [
-        `请输出 ${shotCount} 张五段式结构分镜的 JSON 对象，结构如下：`,
-        '{"shots":[{"shotIndex":1,"stageLabel":"起势 · 短标","titleZh":"10至22字无感叹号中文画题","paragraphIndex":1,"anchorText":"原文10至22字精确子串","orientation":"portrait","camera":"景别与镜头角度英文标签","characters":"在场全员精确发色瞳色肤色身材英文标签","action":"具体肢体体位互动表情与环境光影英文标签","outfitProps":"精确服装穿脱扣子状态与关键道具英文标签","isExplicit":false,"scenePrompt":"上述四段合拼的纯英文完整场景标签"}]}',
+        `请输出 ${shotCount} 张 NovelAI V4.5/V5 多角色独立分区分镜的 JSON 对象，结构如下：`,
+        '{"characterLedger":[{"name":"角色名","visualLock":"固定英文骨相与当前穿搭"}],"shots":[{"shotIndex":1,"stageLabel":"起势 · 短标","titleZh":"12至22字无感叹号中文画题","paragraphIndex":1,"anchorText":"原文不含双引号精确子串","orientation":"portrait","isExplicit":false,"cameraAndScene":"1句精炼英文空间镜头与互动总述, 精确人数标签, 机位角度, 房间环境与平摊道具, 光影氛围, 核心互动Danbooru标签","characters":[{"caption":"仅以人数性别标签开头(如 1girl，严禁写角色名或拼音/英文音译名), 1句英文该角色自身姿势动作短句, 肤色发型发辫骨相, 当前精确服装纽扣鞋袜或赤足状态, 气质微表情, 1.35::核心动作与接触标签::","neg":"仅填与该角色当前实际特征相反的防串染英文词"}],"sceneNeg":"本幕环境与防分格禁忌英文词"}]}',
         '',
-        '硬性约束：',
-        `1. ${stageInstruction}`,
-        `2. 每张图 focal subjects 控制在 ${maxSubjects} 人以内；camera、characters、action、outfitProps 与 scenePrompt 均仅输出纯英文 Danbooru 逗号分隔视觉标签，严禁混入画师名（artist:）或画质前缀词。`,
-        '3. isExplicit 为布尔值：仅当画面直接描绘露骨性行为或生殖器解剖细节时为 true（对应 nsfw），其余情欲张力/亲密暧昧/常规剧情均为 false（对应 sensual）。',
-        '4. 严禁在标签中写入任何角色专名（防止 Danbooru 异作品同名串脸），一律用具体发色、瞳色、发型、体型与服饰标签替代。',
-        '5. 严禁出现 comic、manga、4koma、speech bubble、text、watermark、signature、split screen、multiple views 等漫画分格或文字污染词。',
-        `6. 每张分镜合并后的 scenePrompt 长度严禁超过 ${maxChars} 字符。`,
-        `7. orientation 仅允许 portrait、landscape、square、cinema 四选一；所有中文字段（stageLabel、titleZh）严禁出现感叹号。仅返回合法 JSON 本体。${purifyLine}`,
+        'NovelAI V4.5/V5 五大通用视觉构图准则与硬性约束：',
+        `1. 叙事锚点与全局人数硬锁：${stageInstruction} cameraAndScene 必含本幕精确人数标签（如 1girl, solo 或 1boy, 1girl, duo），sceneNeg 排除多余人物；anchorText 必须取自对应段落不含英文双引号的精确原文子串。`,
+        '2. 俯身/低头姿态与平面书本道具解耦：角色俯身、跪伏或埋头交互且同时看书或讲义时，严禁写 holding book（会导致挺腰坐直打断俯身姿态），必须将书本写为平摊在床单或桌面（写入 cameraAndScene：open book lying flat on bedsheet 或 open book lying flat on desk），角色单手平搭书页侧眸斜睨，并在该角色 neg 加入 sitting upright, holding book up。',
+        '3. 前后多层空间机位与设施精准词：前方设施互动与后方人物动作并存时必选 side view 或 three-quarter side view（禁纯 back view 遮挡前方设施）；住宅座便器写 white ceramic residential toilet with raised lid, luxury marble bathroom，禁写 urinal, public restroom；横向卧床全景优先选 landscape 画幅以防竖图上下分格。',
+        `4. 多角色 characters 独立分区零串染：每名在场角色独立占 characters 数组一项 {"caption":"...","neg":"..."}（1 至 ${maxSubjects} 人），caption 开头仅写人数性别标签（如 1girl / 1boy），严禁写入角色名字或拼音/英文音译名（防 Danbooru 异作品同名串脸）；严禁把角色 A 的发型肤色服装道具混入角色 B；每个 neg 仅填写与该角色当前真实外貌、穿搭或姿态相反的防串染词（若角色穿着衣物则绝不可写 clothed）。`,
+        '5. 骨相发型与气质微表情精准还原：严格区分跨楼层常驻特征（如 single thick long black braid, braid over shoulder、dark skin, tan、眼镜等）与本楼当前时刻穿搭/赤足状态（严禁沿用旧楼层已换下的衣物）；冷感克制角色在冷静阶段写 expressionless, stoic, deadpan, kuudere, calm cold eyes, no blush，仅在原文描写动情破防时切换微红湿润眼神。',
+        '6. isExplicit 为布尔值：仅当画面直接呈现露骨亲密接触或解剖细节时为 true（对应 nsfw），其余情欲张力、亲密暧昧与常规剧情为 false（对应 sensual）。',
+        `7. cameraAndScene、characters[*].caption、characters[*].neg 与 sceneNeg 均仅输出纯英文标签与短句，严禁夹杂中文、画师名（artist:）、画质前缀、角色专名或 comic/manga/4koma/speech bubble/text/watermark/split screen/multiple views；orientation 仅允许 portrait、landscape、square、cinema 四选一；合并长度控制在 ${maxChars} 字符内；所有中文字段严禁感叹号，仅返回合法 JSON 本体。${purifyLine}`,
       ].join('\n')
-    : [
-        `请输出 ${shotCount} 张分镜的 JSON 对象，结构如下：`,
-        '{"shots":[{"shotIndex":1,"stageLabel":"起势 · 短标","titleZh":"10至22字无感叹号中文画题","paragraphIndex":1,"anchorText":"原文10至22字精确子串","orientation":"portrait","scenePrompt":"纯英文Danbooru逗号分隔标签串"}]}',
-        '',
-        '硬性约束：',
-        `1. ${stageInstruction}`,
-        `2. 每张图 focal subjects 控制在 ${maxSubjects} 人以内，scenePrompt 仅输出纯英文 Danbooru 视觉标签（人数、发色瞳色发型、表情眼神、精确服装及穿脱状态、肢体姿势与镜头角度、环境道具与光影氛围），严禁混入画师名（artist:）或画质前缀词。`,
-        '3. 严禁在 scenePrompt 中写入任何角色专名（防止 Danbooru 异作品同名串脸），一律用具体发色、瞳色、发型、体型与服饰标签替代。',
-        '4. 严禁出现 comic、manga、4koma、speech bubble、text、watermark、signature、split screen、multiple views 等漫画分格或文字污染词。',
-        `5. 每条 scenePrompt 长度严禁超过 ${maxChars} 字符。`,
-        '6. orientation 仅允许 portrait、landscape、square、cinema 四选一；所有中文字段（stageLabel、titleZh）严禁出现感叹号。',
-        `7. 仅返回合法 JSON 本体，不要输出任何额外文字。${purifyLine}`,
-      ].join('\n');
+    : isFiveSlot
+      ? [
+          `请输出 ${shotCount} 张五段式结构分镜的 JSON 对象，结构如下：`,
+          '{"shots":[{"shotIndex":1,"stageLabel":"起势 · 短标","titleZh":"10至22字无感叹号中文画题","paragraphIndex":1,"anchorText":"原文10至22字精确子串","orientation":"portrait","camera":"景别与镜头角度英文标签","characters":"在场全员精确发色瞳色肤色身材英文标签","action":"具体肢体体位互动表情与环境光影英文标签","outfitProps":"精确服装穿脱扣子状态与关键道具英文标签","isExplicit":false,"scenePrompt":"上述四段合拼的纯英文完整场景标签"}]}',
+          '',
+          '硬性约束：',
+          `1. ${stageInstruction}`,
+          `2. 每张图 focal subjects 控制在 ${maxSubjects} 人以内；camera、characters、action、outfitProps 与 scenePrompt 均仅输出纯英文 Danbooru 逗号分隔视觉标签，严禁混入画师名（artist:）或画质前缀词。`,
+          '3. isExplicit 为布尔值：仅当画面直接描绘露骨性行为或生殖器解剖细节时为 true（对应 nsfw），其余情欲张力/亲密暧昧/常规剧情均为 false（对应 sensual）。',
+          '4. 严禁在标签中写入任何角色专名（防止 Danbooru 异作品同名串脸），一律用具体发色、瞳色、发型、体型与服饰标签替代。',
+          '5. 严禁出现 comic、manga、4koma、speech bubble、text、watermark、signature、split screen、multiple views 等漫画分格或文字污染词。',
+          `6. 每张分镜合并后的 scenePrompt 长度严禁超过 ${maxChars} 字符。`,
+          `7. orientation 仅允许 portrait、landscape、square、cinema 四选一；所有中文字段（stageLabel、titleZh）严禁出现感叹号。仅返回合法 JSON 本体。${purifyLine}`,
+        ].join('\n')
+      : [
+          `请输出 ${shotCount} 张分镜的 JSON 对象，结构如下：`,
+          '{"shots":[{"shotIndex":1,"stageLabel":"起势 · 短标","titleZh":"10至22字无感叹号中文画题","paragraphIndex":1,"anchorText":"原文10至22字精确子串","orientation":"portrait","scenePrompt":"纯英文Danbooru逗号分隔标签串"}]}',
+          '',
+          '硬性约束：',
+          `1. ${stageInstruction}`,
+          `2. 每张图 focal subjects 控制在 ${maxSubjects} 人以内，scenePrompt 仅输出纯英文 Danbooru 视觉标签（人数、发色瞳色发型、表情眼神、精确服装及穿脱状态、肢体姿势与镜头角度、环境道具与光影氛围），严禁混入画师名（artist:）或画质前缀词。`,
+          '3. 严禁在 scenePrompt 中写入任何角色专名（防止 Danbooru 异作品同名串脸），一律用具体发色、瞳色、发型、体型与服饰标签替代。',
+          '4. 严禁出现 comic、manga、4koma、speech bubble、text、watermark、signature、split screen、multiple views 等漫画分格或文字污染词。',
+          `5. 每条 scenePrompt 长度严禁超过 ${maxChars} 字符。`,
+          '6. orientation 仅允许 portrait、landscape、square、cinema 四选一；所有中文字段（stageLabel、titleZh）严禁出现感叹号。',
+          `7. 仅返回合法 JSON 本体，不要输出任何额外文字。${purifyLine}`,
+        ].join('\n');
 
   return [
     { role: 'system', content: systemPrompt },
@@ -548,6 +698,7 @@ export async function requestDirectorLlm({
   settings,
   ctx = getContextSafe(),
   fetchImpl = globalThis.fetch,
+  temperature = 0.7,
 }) {
   const runtime = resolveDirectorRuntime(settings);
 
@@ -561,7 +712,7 @@ export async function requestDirectorLlm({
       chat_completion_source: source,
       messages,
       stream: false,
-      temperature: 0.7,
+      temperature,
     };
     if (runtime.model) {
       body.model = runtime.model;
@@ -616,7 +767,7 @@ export async function requestDirectorLlm({
         model: candidateModel,
         messages,
         stream: true,
-        temperature: 0.7,
+        temperature,
       };
       if (effort) {
         payload.reasoning_effort = effort;
@@ -657,8 +808,43 @@ export async function requestDirectorLlm({
   throw lastError || new Error('导演模型请求失败');
 }
 
+const REFUSAL_RESPONSE_RE = /^(?:\s*我无法|\s*抱歉，我无法|\s*对不起，我无法|\s*I cannot fulfill)/i;
+
+function extractRawCharacterEntries(item) {
+  if (Array.isArray(item?.characters) && item.characters.length > 0) {
+    return item.characters
+      .map((c) =>
+        typeof c === 'string'
+          ? { caption: c, neg: '' }
+          : {
+              caption: String(c?.caption || c?.char_caption || ''),
+              neg: String(c?.neg || c?.negative || ''),
+            }
+      )
+      .filter((c) => c.caption.trim().length > 0);
+  }
+  const fallback = [];
+  const pairs = [
+    ['char1Caption', 'char1Neg'],
+    ['char2Caption', 'char2Neg'],
+    ['char3Caption', 'char3Neg'],
+    ['girlCaption', 'girlNeg'],
+    ['boyCaption', 'boyNeg'],
+  ];
+  for (const [capKey, negKey] of pairs) {
+    if (typeof item?.[capKey] === 'string' && item[capKey].trim()) {
+      fallback.push({
+        caption: item[capKey],
+        neg: typeof item?.[negKey] === 'string' ? item[negKey] : '',
+      });
+    }
+  }
+  return fallback;
+}
+
 export async function planFloorShots({
   mesText,
+  mesId = null,
   shotCount = 1,
   settings,
   ctx = getContextSafe(),
@@ -675,7 +861,9 @@ export async function planFloorShots({
   const charKey = getCurrentCharacterKey(ctx);
   const anchors = getCharacterAnchors(settings, charKey);
   const cardContext = anchors.length > 0 ? '' : buildCardContextSnippet(ctx);
-  const promptAssemblyMode = settings?.promptAssemblyMode === 'agy_five_slot' ? 'agy_five_slot' : 'classic';
+  const promptAssemblyMode = ['v4_multi_char', 'agy_five_slot', 'classic'].includes(settings?.promptAssemblyMode)
+    ? settings.promptAssemblyMode
+    : 'v4_multi_char';
   const enhanceEnabled = settings?.enhanceCharacterAndPurify === true;
 
   const worldbookContext = enhanceEnabled
@@ -688,6 +876,41 @@ export async function planFloorShots({
       }).catch(() => '')
     : '';
 
+  const wbNamesakes =
+    settings?.stripNamesakes !== false
+      ? await collectWorldbookNamesakes({ cleanText, ctx, fetchImpl }).catch(() => [])
+      : [];
+
+  const knownNames = [
+    ...anchors.flatMap((a) => [a.name, ...(a.aliases || [])]),
+    ...wbNamesakes,
+  ].filter(Boolean);
+
+  const visualMemoryContext =
+    promptAssemblyMode === 'v4_multi_char'
+      ? collectChatVisualMemory({
+          ctx,
+          targetMesId: mesId,
+          cleanText,
+          paragraphs,
+          recentMessages,
+          knownNames,
+        })
+      : '';
+
+  let prevUserContext = '';
+  const idxNum = Number(mesId);
+  const prevChatMsg =
+    mesId !== null && mesId !== undefined && Number.isInteger(idxNum) && idxNum > 0
+      ? ctx?.chat?.[idxNum - 1]
+      : Array.isArray(recentMessages) && recentMessages.length > 0
+        ? recentMessages[recentMessages.length - 1]
+        : null;
+  if (prevChatMsg?.is_user && prevChatMsg.mes) {
+    const purifiedPrev = purifyAndIndexFloorProse(prevChatMsg.mes);
+    prevUserContext = purifiedPrev.cleanText.slice(0, 480);
+  }
+
   const recentSliceCount = enhanceEnabled ? 4 : 2;
   const recentContext = (Array.isArray(recentMessages) ? recentMessages : [])
     .slice(-recentSliceCount)
@@ -699,27 +922,62 @@ export async function planFloorShots({
     .filter(Boolean)
     .join('\n');
 
-  const messages = buildDirectorMessages({
+  const msgBuildOpts = {
     indexedText,
     paragraphCount: paragraphs.length,
     shotCount: count,
     anchors,
     cardContext,
     worldbookContext,
+    visualMemoryContext,
+    prevUserContext,
     recentContext,
     runtime,
     promptAssemblyMode,
     purifyStylePollutants: enhanceEnabled,
-  });
+  };
 
-  const rawResponse = await requestDirectorLlm({ messages, settings, ctx, fetchImpl });
+  let messages = buildDirectorMessages(msgBuildOpts);
+  let rawResponse = await requestDirectorLlm({ messages, settings, ctx, fetchImpl });
+  const trimmedResp = String(rawResponse || '').trim();
+  if (
+    (!trimmedResp.includes('{') && !trimmedResp.includes('[')) ||
+    REFUSAL_RESPONSE_RE.test(trimmedResp)
+  ) {
+    messages = buildDirectorMessages(msgBuildOpts);
+    rawResponse = await requestDirectorLlm({
+      messages,
+      settings,
+      ctx,
+      fetchImpl,
+      temperature: 0.4,
+    });
+  }
+
   const parsed = extractJsonPayload(rawResponse);
   const rawShots = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.shots) ? parsed.shots : [];
   if (rawShots.length === 0) {
     throw new Error('导演模型未返回有效的分镜数组');
   }
 
-  const namesakes = collectNamesakeTerms(settings, ctx);
+  const ledgerNamesakes = [];
+  if (settings?.stripNamesakes !== false && Array.isArray(parsed?.characterLedger)) {
+    const ledgerStop = new Set([
+      'girl', 'boy', 'man', 'woman', 'male', 'female', 'char', 'character',
+      'user', 'npc', 'student', 'teacher', 'lady', 'person', 'people',
+    ]);
+    for (const item of parsed.characterLedger) {
+      const nameStr = String(item?.name || '');
+      const matches = nameStr.match(/[A-Za-z][A-Za-z0-9'-]{2,24}/g) || [];
+      for (const m of matches) {
+        if (!ledgerStop.has(m.toLowerCase())) ledgerNamesakes.push(m);
+      }
+    }
+  }
+
+  const namesakes = Array.from(
+    new Set([...collectNamesakeTerms(settings, ctx), ...wbNamesakes, ...ledgerNamesakes])
+  );
   const validOrientations = new Set(['portrait', 'landscape', 'square', 'cinema']);
   const totalP = paragraphs.length;
   const sanitizeOpts = {
@@ -740,26 +998,61 @@ export async function planFloorShots({
     pIdx = Math.max(prevParagraph, Math.min(totalP, Math.round(pIdx)));
     prevParagraph = pIdx;
 
-    const camera =
-      promptAssemblyMode === 'agy_five_slot' && item?.camera
+    const isExplicit = Boolean(item?.isExplicit);
+    let camera = '';
+    let characters = '';
+    let action = '';
+    let outfitProps = '';
+    let cameraAndScene = '';
+    let charCaptions = [];
+    let sceneNeg = '';
+    let rawScene = '';
+
+    if (promptAssemblyMode === 'v4_multi_char') {
+      cameraAndScene = item?.cameraAndScene
+        ? sanitizeGeneratedScenePrompt(item.cameraAndScene, { ...sanitizeOpts, maxPromptChars: 680 })
+        : '';
+      sceneNeg = item?.sceneNeg
+        ? sanitizeGeneratedScenePrompt(item.sceneNeg, { ...sanitizeOpts, maxPromptChars: 360 })
+        : '';
+      const rawChars = extractRawCharacterEntries(item).slice(0, runtime.maxFocalSubjects || 3);
+      charCaptions = rawChars
+        .map((c) => {
+          const cap = sanitizeGeneratedScenePrompt(c.caption, { ...sanitizeOpts, maxPromptChars: 680 });
+          if (!cap) return null;
+          const cleanNeg = c.neg
+            ? sanitizeGeneratedScenePrompt(c.neg, { ...sanitizeOpts, maxPromptChars: 320 })
+            : '';
+          return {
+            caption: cap,
+            neg: pruneContradictoryCharNeg(cap, cleanNeg),
+          };
+        })
+        .filter(Boolean);
+
+      const combinedMulti = [cameraAndScene, ...charCaptions.map((c) => c.caption)]
+        .filter(Boolean)
+        .join(', ');
+      rawScene = String(combinedMulti || item?.scenePrompt || item?.prompt || '').trim();
+    } else if (promptAssemblyMode === 'agy_five_slot') {
+      camera = item?.camera
         ? sanitizeGeneratedScenePrompt(item.camera, { ...sanitizeOpts, maxPromptChars: 360 })
         : '';
-    const characters =
-      promptAssemblyMode === 'agy_five_slot' && item?.characters
+      characters = item?.characters
         ? sanitizeGeneratedScenePrompt(item.characters, { ...sanitizeOpts, maxPromptChars: 520 })
         : '';
-    const action =
-      promptAssemblyMode === 'agy_five_slot' && item?.action
+      action = item?.action
         ? sanitizeGeneratedScenePrompt(item.action, { ...sanitizeOpts, maxPromptChars: 720 })
         : '';
-    const outfitProps =
-      promptAssemblyMode === 'agy_five_slot' && item?.outfitProps
+      outfitProps = item?.outfitProps
         ? sanitizeGeneratedScenePrompt(item.outfitProps, { ...sanitizeOpts, maxPromptChars: 480 })
         : '';
-    const isExplicit = Boolean(item?.isExplicit);
+      const combinedFromSlots = [camera, characters, action, outfitProps].filter(Boolean).join(', ');
+      rawScene = String(item?.scenePrompt || item?.prompt || combinedFromSlots || '').trim();
+    } else {
+      rawScene = String(item?.scenePrompt || item?.prompt || '').trim();
+    }
 
-    const combinedFromSlots = [camera, characters, action, outfitProps].filter(Boolean).join(', ');
-    const rawScene = String(item?.scenePrompt || item?.prompt || combinedFromSlots || '').trim();
     const scenePrompt = sanitizeGeneratedScenePrompt(rawScene, {
       ...sanitizeOpts,
       maxPromptChars: runtime.maxPromptChars,
@@ -772,9 +1065,16 @@ export async function planFloorShots({
       ? item.orientation
       : 'portrait';
 
+    const pText = paragraphs[pIdx - 1]?.text || '';
     const stageLabel = stripExclamation(item?.stageLabel || `阶段 ${idx + 1}`).slice(0, 22);
-    const titleZh = stripExclamation(item?.titleZh || paragraphs[pIdx - 1]?.text.slice(0, 18) || `场景定格 ${idx + 1}`).slice(0, 28);
-    const anchorText = String(item?.anchorText || paragraphs[pIdx - 1]?.text.slice(0, 20) || '').trim().slice(0, 32);
+    const titleZh = stripExclamation(item?.titleZh || pText.slice(0, 18) || `场景定格 ${idx + 1}`).slice(0, 28);
+
+    const normP = pText.replace(/[\s“”"'‘’`.,，。\uff01?\uff1f!：:;；\-—()（）【】]+/g, '').toLowerCase();
+    let anchorText = String(item?.anchorText || '').trim().slice(0, 32);
+    const normAnchor = anchorText.replace(/[\s“”"'‘’`.,，。\uff01?\uff1f!：:;；\-—()（）【】]+/g, '').toLowerCase();
+    if (!anchorText || !normAnchor || (normP && !normP.includes(normAnchor))) {
+      anchorText = pText.replace(/[“”"'‘’`]+/g, '').trim().slice(0, 22);
+    }
 
     const shotObj = {
       id: `shot_${idx + 1}_${Date.now().toString(36)}`,
@@ -786,7 +1086,12 @@ export async function planFloorShots({
       orientation,
       scenePrompt,
     };
-    if (promptAssemblyMode === 'agy_five_slot') {
+    if (promptAssemblyMode === 'v4_multi_char') {
+      shotObj.cameraAndScene = cameraAndScene;
+      shotObj.charCaptions = charCaptions;
+      shotObj.sceneNeg = sceneNeg;
+      shotObj.isExplicit = isExplicit;
+    } else if (promptAssemblyMode === 'agy_five_slot') {
       shotObj.camera = camera;
       shotObj.characters = characters;
       shotObj.action = action;

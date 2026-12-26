@@ -724,6 +724,7 @@ export async function generateForFloor(mesId, { isRedraw = false, customShotCoun
     const recentMessages = ctx.chat.slice(Math.max(0, idx - 4), idx);
     const plan = await planFloorShots({
       mesText: info.msg.mes,
+      mesId: idx,
       shotCount,
       settings,
       ctx,
@@ -756,6 +757,7 @@ export async function generateForFloor(mesId, { isRedraw = false, customShotCoun
         mesId: idx,
         swipeId: info.swipeId,
         shotIndex: planned.shotIndex,
+        onProgressNote: (note) => setFloorProgress(idx, note, `${i + 1}/${plan.shots.length}`),
         ctx,
       });
 
@@ -841,7 +843,7 @@ export async function redrawSingleShot(
   try {
     const generated = await generateIllustrationWithNai({
       scenePrompt: nextPrompt,
-      shot: overridePrompt ? null : shot,
+      shot: overridePrompt ? { ...shot, scenePrompt: nextPrompt, _manualPromptOverride: true } : shot,
       floorText: info.msg.mes,
       orientation: nextOrientation,
       style: targetStyle,
@@ -849,6 +851,7 @@ export async function redrawSingleShot(
       mesId: idx,
       swipeId: info.swipeId,
       shotIndex: shot.shotIndex,
+      onProgressNote: (note) => callbacks.onToast?.(note, 'info'),
       ctx,
     });
 

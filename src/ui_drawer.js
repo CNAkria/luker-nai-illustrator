@@ -8,10 +8,12 @@ import {
   getCurrentCharacterKey,
   getCurrentCharacterName,
   getSettings,
+  resolveStylePreviewUrl,
   setCharacterAnchors,
   updateSettings,
 } from './config.js';
 import { extractCharacterAnchorsViaLlm, fetchAvailableLlmModels } from './director.js';
+import { openFloatingViewer } from './floating_viewer.js';
 import { refreshActiveProgressBars, syncAllVisibleFloors } from './floor_renderer.js';
 import { fetchNaiQuota, getCachedQuota } from './nai_client.js';
 import { extractStyleCardFromNaiPng } from './zip_png.js';
@@ -309,12 +311,13 @@ function renderControlTab(settings) {
         <label>提示词组装骨架</label>
         ${segGroup(
           'promptAssemblyMode',
-          settings.promptAssemblyMode || 'classic',
+          settings.promptAssemblyMode || 'v4_multi_char',
           [
-            { value: 'classic', label: '经典直拼 (默认)' },
+            { value: 'v4_multi_char', label: 'V4 多角色分区' },
             { value: 'agy_five_slot', label: 'AGY 五段加权' },
+            { value: 'classic', label: '经典直拼' },
           ],
-          2
+          3
         )}
       </div>
       ${switchRow(
@@ -380,6 +383,70 @@ function renderCustomStyleEditorForm(draft) {
   `;
 }
 
+function createPngPreviewDataUrl(arrayBuffer) {
+  if (
+    typeof Blob === 'undefined' ||
+    typeof Image === 'undefined' ||
+    typeof document === 'undefined' ||
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
+    return Promise.resolve('');
+  }
+  return new Promise((resolve) => {
+    let objectUrl = '';
+    try {
+      const blob = new Blob([arrayBuffer], { type: 'image/png' });
+      objectUrl = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const natW = img.naturalWidth || 0;
+          const natH = img.naturalHeight || 0;
+          if (!natW || !natH) {
+            resolve('');
+            return;
+          }
+          const scale = Math.min(1, 240 / natW, 352 / natH);
+          const targetW = Math.max(1, Math.round(natW * scale));
+          const targetH = Math.max(1, Math.round(natH * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx2d = canvas.getContext?.('2d');
+          if (!ctx2d) {
+            resolve('');
+            return;
+          }
+          ctx2d.drawImage(img, 0, 0, targetW, targetH);
+          let dataUrl = '';
+          try {
+            dataUrl = canvas.toDataURL('image/webp', 0.78);
+          } catch {
+            dataUrl = '';
+          }
+          if (!dataUrl || !dataUrl.startsWith('data:image/webp')) {
+            dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+          }
+          resolve(dataUrl.startsWith('data:image/') ? dataUrl : '');
+        } catch {
+          resolve('');
+        } finally {
+          if (objectUrl) URL.revokeObjectURL(objectUrl);
+        }
+      };
+      img.onerror = () => {
+        if (objectUrl) URL.revokeObjectURL(objectUrl);
+        resolve('');
+      };
+      img.src = objectUrl;
+    } catch {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      resolve('');
+    }
+  });
+}
+
 function renderStylesTab(settings) {
   const allStyles = getAllStyles(settings);
   const filtered = allStyles.filter((s) =>
@@ -420,23 +487,39 @@ function renderStylesTab(settings) {
               .map((s) => {
                 const isActive = settings.activeStyleId === s.id;
                 const isCustom = s.category === 'custom';
+                const previewUrl = resolveStylePreviewUrl(s);
                 return `
                 <div class="lni-style-item ${isActive ? 'is-active' : ''}" data-lni-select-style="${escapeHtml(s.id)}">
-                  <div class="lni-style-head">
-                    <span class="lni-style-name">${escapeHtml(s.name)}</span>
-                    <div class="lni-style-meta">
-                      <span class="lni-engine-badge ${s.engine === 'v5' ? 'is-v5' : 'is-v45'}">${s.engine === 'v5' ? 'V5' : 'V4.5'}</span>
-                      <span class="lni-mini-badge">${escapeHtml(s.badge || '')}</span>
-                      ${
-                        isCustom
-                          ? `<button type="button" class="lni-pager-btn" data-lni-edit-style="${escapeHtml(s.id)}" title="编辑"><i class="fa-solid fa-pen"></i></button>
-                             <button type="button" class="lni-pager-btn" data-lni-del-style="${escapeHtml(s.id)}" title="删除"><i class="fa-solid fa-trash"></i></button>`
-                          : ''
-                      }
-                    </div>
+                  <div class="lni-style-thumb-wrap"${previewUrl ? ` data-lni-preview-style="${escapeHtml(s.id)}"` : ''}>
+                    ${
+                      previewUrl
+                        ? `<img class="lni-style-thumb-img" src="${escapeHtml(previewUrl)}" alt="${escapeHtml(s.name)}参考图" loading="lazy" decoding="async" />
+                           <button type="button" class="lni-style-zoom-btn" data-lni-preview-style="${escapeHtml(s.id)}" title="放大查看画风参考图" aria-label="放大查看画风参考图">
+                             <i class="fa-solid fa-magnifying-glass-plus"></i>
+                           </button>`
+                        : `<div class="lni-style-thumb-empty">
+                             <i class="fa-regular fa-image"></i>
+                             <span>无参考图</span>
+                           </div>`
+                    }
                   </div>
-                  <div class="lni-style-desc">${escapeHtml(s.description || '')}</div>
-                  <div class="lni-style-tags">${escapeHtml((s.prefixPrompt || '').slice(0, 110))}</div>
+                  <div class="lni-style-main">
+                    <div class="lni-style-head">
+                      <span class="lni-style-name">${escapeHtml(s.name)}</span>
+                      <div class="lni-style-meta">
+                        <span class="lni-engine-badge ${s.engine === 'v5' ? 'is-v5' : 'is-v45'}">${s.engine === 'v5' ? 'V5' : 'V4.5'}</span>
+                        ${s.badge ? `<span class="lni-mini-badge">${escapeHtml(s.badge)}</span>` : ''}
+                        ${
+                          isCustom
+                            ? `<button type="button" class="lni-pager-btn" data-lni-edit-style="${escapeHtml(s.id)}" title="编辑"><i class="fa-solid fa-pen"></i></button>
+                               <button type="button" class="lni-pager-btn" data-lni-del-style="${escapeHtml(s.id)}" title="删除"><i class="fa-solid fa-trash"></i></button>`
+                            : ''
+                        }
+                      </div>
+                    </div>
+                    <div class="lni-style-desc">${escapeHtml(s.description || '')}</div>
+                    <div class="lni-style-tags">${escapeHtml((s.prefixPrompt || '').slice(0, 110))}</div>
+                  </div>
                 </div>`;
               })
               .join('')
@@ -644,9 +727,23 @@ function bindBodyEvents(bodyEl) {
     });
   });
 
+  bodyEl.querySelectorAll('[data-lni-preview-style]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const id = el.getAttribute('data-lni-preview-style');
+      const found = getAllStyles(getSettings()).find((s) => s.id === id);
+      if (!found) return;
+      const previewUrl = resolveStylePreviewUrl(found);
+      if (previewUrl) {
+        openFloatingViewer(previewUrl, `${found.name} · 画风参考图`);
+      }
+    });
+  });
+
   bodyEl.querySelectorAll('[data-lni-select-style]').forEach((item) => {
     item.addEventListener('click', (e) => {
-      if (e.target.closest('[data-lni-edit-style], [data-lni-del-style]')) return;
+      if (e.target.closest('[data-lni-edit-style], [data-lni-del-style], [data-lni-preview-style]')) return;
       const id = item.getAttribute('data-lni-select-style');
       const updated = updateSettings({ activeStyleId: id });
       const chosen = getActiveStyle(updated);
@@ -696,6 +793,10 @@ function bindBodyEvents(bodyEl) {
     try {
       const buf = await file.arrayBuffer();
       const card = await extractStyleCardFromNaiPng(buf, file.name);
+      const previewDataUrl = await createPngPreviewDataUrl(buf);
+      if (previewDataUrl) {
+        card.previewDataUrl = previewDataUrl;
+      }
       editingCustomStyle = { ...card, isNew: true };
       activeStyleCategory = 'custom';
       renderWorkbenchContent({ resetScroll: false });

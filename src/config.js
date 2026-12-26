@@ -71,7 +71,7 @@ export const ZERO_ANLAS_RESOLUTIONS = {
 };
 
 export const DEFAULT_SETTINGS = {
-  schemaVersion: 1,
+  schemaVersion: 2,
   enabled: true,
   autoTrigger: true,
   imagesPerFloor: 1,
@@ -96,8 +96,8 @@ export const DEFAULT_SETTINGS = {
   zeroAnlasLock: true,
   orientationMode: 'auto',
   stripNamesakes: true,
-  promptAssemblyMode: 'classic',
-  enhanceCharacterAndPurify: false,
+  promptAssemblyMode: 'v4_multi_char',
+  enhanceCharacterAndPurify: true,
   customStyles: [],
   characterAnchors: {},
 };
@@ -139,8 +139,9 @@ export function getContextSafe() {
 export function hydrateSettings(raw) {
   const base = cloneSettings(DEFAULT_SETTINGS);
   if (!raw || typeof raw !== 'object') return base;
+  const isV1Migration = Number(raw.schemaVersion) === 1;
   const merged = { ...base, ...raw };
-  merged.schemaVersion = 1;
+  merged.schemaVersion = 2;
   merged.enabled = Boolean(merged.enabled);
   merged.autoTrigger = Boolean(merged.autoTrigger);
   merged.imagesPerFloor = clampInt(merged.imagesPerFloor, 1, 4, 1);
@@ -178,10 +179,14 @@ export function hydrateSettings(raw) {
     ? merged.orientationMode
     : 'auto';
   merged.stripNamesakes = merged.stripNamesakes !== false;
-  merged.promptAssemblyMode = ['classic', 'agy_five_slot'].includes(merged.promptAssemblyMode)
+  merged.promptAssemblyMode = ['v4_multi_char', 'agy_five_slot', 'classic'].includes(merged.promptAssemblyMode)
     ? merged.promptAssemblyMode
-    : 'classic';
+    : 'v4_multi_char';
   merged.enhanceCharacterAndPurify = Boolean(merged.enhanceCharacterAndPurify);
+  if (isV1Migration) {
+    merged.promptAssemblyMode = 'v4_multi_char';
+    merged.enhanceCharacterAndPurify = true;
+  }
   merged.customStyles = Array.isArray(merged.customStyles) ? merged.customStyles.filter((s) => s && s.id) : [];
   merged.characterAnchors =
     merged.characterAnchors && typeof merged.characterAnchors === 'object' && !Array.isArray(merged.characterAnchors)
@@ -258,6 +263,21 @@ export function findStyleById(styleId, settings = getSettings()) {
 
 export function getActiveStyle(settings = getSettings()) {
   return findStyleById(settings.activeStyleId, settings) || BUILTIN_STYLES[0];
+}
+
+export function resolveStylePreviewUrl(style) {
+  if (!style || typeof style !== 'object') return '';
+  if (typeof style.previewDataUrl === 'string' && style.previewDataUrl.startsWith('data:image/')) {
+    return style.previewDataUrl;
+  }
+  if (typeof style.previewUrl === 'string' && style.previewUrl.trim()) {
+    return style.previewUrl.trim();
+  }
+  if (BUILTIN_STYLES.some((s) => s.id === style.id)) {
+    const u = new URL('../assets/style-previews/' + style.id + '.webp', import.meta.url);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u.pathname : u.href;
+  }
+  return '';
 }
 
 export function sanitizeFolderName(name) {
