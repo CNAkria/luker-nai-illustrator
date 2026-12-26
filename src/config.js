@@ -77,6 +77,10 @@ export const DEFAULT_SETTINGS = {
   imagesPerFloor: 1,
   layoutMode: 'interleaved',
   cardDisplayMode: 'expanded',
+  cardGlassStyle: 'frost_a',
+  showCardEngineToggle: false,
+  showCardPromptEdit: false,
+  progressBarMode: 'floor_bottom',
   rescueInlineImages: true,
   activeDirectorPreset: '4n_xhigh',
   llmMode: 'direct',
@@ -130,7 +134,7 @@ export function getContextSafe() {
   return null;
 }
 
-function hydrateSettings(raw) {
+export function hydrateSettings(raw) {
   const base = cloneSettings(DEFAULT_SETTINGS);
   if (!raw || typeof raw !== 'object') return base;
   const merged = { ...base, ...raw };
@@ -142,6 +146,14 @@ function hydrateSettings(raw) {
   merged.cardDisplayMode = ['expanded', 'blur', 'collapsed'].includes(merged.cardDisplayMode)
     ? merged.cardDisplayMode
     : 'expanded';
+  merged.cardGlassStyle = ['frost_a', 'frost_b', 'frost_c'].includes(merged.cardGlassStyle)
+    ? merged.cardGlassStyle
+    : 'frost_a';
+  merged.showCardEngineToggle = Boolean(merged.showCardEngineToggle);
+  merged.showCardPromptEdit = Boolean(merged.showCardPromptEdit);
+  merged.progressBarMode = ['floor_bottom', 'top_popup', 'none'].includes(merged.progressBarMode)
+    ? merged.progressBarMode
+    : 'floor_bottom';
   merged.rescueInlineImages = merged.rescueInlineImages !== false;
   merged.activeDirectorPreset = DIRECTOR_PRESETS.some((p) => p.id === merged.activeDirectorPreset)
     ? merged.activeDirectorPreset

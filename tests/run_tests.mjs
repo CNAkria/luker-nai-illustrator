@@ -9,6 +9,7 @@ import {
   DEFAULT_SETTINGS,
   DIRECTOR_PRESETS,
   findStyleById,
+  hydrateSettings,
 } from '../src/config.js';
 import {
   parseSsePayload,
@@ -147,7 +148,7 @@ function wrapInStreamingDataDescriptorZip(fileName, rawBuf) {
 }
 
 async function runAllTests() {
-  console.log('[1/7] Zero-Secret & Zero-Exclamation repository scan...');
+  console.log('[1/8] Zero-Secret & Zero-Exclamation repository scan...');
   assert.equal(DEFAULT_SETTINGS.llmBaseUrl, '');
   assert.equal(DEFAULT_SETTINGS.llmApiKey, '');
   assert.equal(DEFAULT_SETTINGS.naiBaseUrl, '');
@@ -187,7 +188,7 @@ async function runAllTests() {
     }
   }
 
-  console.log('[2/7] Built-in 16 style presets & V4.5 fallback pairing...');
+  console.log('[2/8] Built-in 16 style presets & V4.5 fallback pairing...');
   assert.equal(BUILTIN_STYLES.length, 16);
   assert.equal(DIRECTOR_PRESETS.length, 5);
   for (const style of BUILTIN_STYLES) {
@@ -197,7 +198,7 @@ async function runAllTests() {
     assert.equal(paired.engine, 'v45', `Style ${style.id} pairedFallbackId must target v45`);
   }
 
-  console.log('[3/7] Physical 0-Anlas parameter clamping gate...');
+  console.log('[3/8] Physical 0-Anlas parameter clamping gate...');
   const clamped = enforceZeroAnlasParameters(
     {
       width: 1536,
@@ -219,7 +220,7 @@ async function runAllTests() {
   assert.equal('reference_image_multiple' in clamped, false);
   assert.equal('director_reference_images' in clamped, false);
 
-  console.log('[4/7] V5 low weekly battery auto-fallback & v5_only circuit breaker...');
+  console.log('[4/8] V5 low weekly battery auto-fallback & v5_only circuit breaker...');
   const v5Style = findStyleById('takaki-v5-porcelain', DEFAULT_SETTINGS);
   const lowQuota = { ok: true, source: 'fairQuota', anlas: 2421, v5AvailablePct: 1.1 };
 
@@ -242,7 +243,7 @@ async function runAllTests() {
     /低于保护阈值/
   );
 
-  console.log('[5/7] Streaming Data-Descriptor ZIP unzip & NAI PNG tEXt style extractor...');
+  console.log('[5/8] Streaming Data-Descriptor ZIP unzip & NAI PNG tEXt style extractor...');
   const rawPng = buildTestNaiPngBuffer();
   const streamedZip = wrapInStreamingDataDescriptorZip('image_0.png', rawPng);
   const extractedPng = await extractFirstPngFromZipOrRaw(streamedZip);
@@ -263,7 +264,7 @@ async function runAllTests() {
   assert.equal(extractedCard.params.sampler, 'k_dpmpp_sde');
   assert.equal(extractedCard.params.scheduler, 'karras');
 
-  console.log('[6/7] Prose purification, namesake stripping (with underscore series), Helium <=1050 cap...');
+  console.log('[6/8] Prose purification, namesake stripping (with underscore series), Helium <=1050 cap...');
   const dirtyFloor = [
     '[FastIO Node: 加密文件解密成功 | Status: DECRYPT_SUCCESS]',
     '[Output Channel: 安全隔离管道]',
@@ -300,7 +301,7 @@ async function runAllTests() {
   const doubleColons = (cleanScene.match(/::/g) || []).length;
   assert.equal(doubleColons % 2, 0, 'Unbalanced :: weight markers found');
 
-  console.log('[7/7] SSE incremental stream parser (ignoring reasoning_content)...');
+  console.log('[7/8] SSE incremental stream parser (ignoring reasoning_content)...');
   const mockSse = [
     'data: {"choices":[{"delta":{"reasoning_content":"thinking..."}}]}',
     'data: {"choices":[{"delta":{"content":"{\\"shots\\":["}}]}',
@@ -311,7 +312,53 @@ async function runAllTests() {
   const sseOut = parseSsePayload(mockSse);
   assert.deepEqual(JSON.parse(sseOut), { shots: [{ shotIndex: 1, scenePrompt: '1girl' }] });
 
-  console.log('\n[ALL 7 TEST SUITES PASSED] Zero errors.');
+  console.log('[8/8] v1.1.0 manifest branding, settings defaults & hydrateSettings boundary fallback...');
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'manifest.json'), 'utf8'));
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
+  assert.equal(manifest.display_name, '🎨 CN的文生图插件');
+  assert.equal(manifest.version, '1.1.0');
+  assert.equal(pkg.version, '1.1.0');
+
+  assert.equal(DEFAULT_SETTINGS.cardGlassStyle, 'frost_a');
+  assert.equal(DEFAULT_SETTINGS.showCardEngineToggle, false);
+  assert.equal(DEFAULT_SETTINGS.showCardPromptEdit, false);
+  assert.equal(DEFAULT_SETTINGS.progressBarMode, 'floor_bottom');
+
+  const validHydrated = hydrateSettings({
+    cardGlassStyle: 'frost_c',
+    showCardEngineToggle: true,
+    showCardPromptEdit: true,
+    progressBarMode: 'top_popup',
+  });
+  assert.equal(validHydrated.cardGlassStyle, 'frost_c');
+  assert.equal(validHydrated.showCardEngineToggle, true);
+  assert.equal(validHydrated.showCardPromptEdit, true);
+  assert.equal(validHydrated.progressBarMode, 'top_popup');
+
+  const validHydratedB = hydrateSettings({
+    cardGlassStyle: 'frost_b',
+    progressBarMode: 'none',
+  });
+  assert.equal(validHydratedB.cardGlassStyle, 'frost_b');
+  assert.equal(validHydratedB.progressBarMode, 'none');
+
+  const fallbackHydrated = hydrateSettings({
+    cardGlassStyle: 'invalid_glass',
+    showCardEngineToggle: 0,
+    showCardPromptEdit: null,
+    progressBarMode: 'floating_invalid',
+  });
+  assert.equal(fallbackHydrated.cardGlassStyle, 'frost_a');
+  assert.equal(fallbackHydrated.showCardEngineToggle, false);
+  assert.equal(fallbackHydrated.showCardPromptEdit, false);
+  assert.equal(fallbackHydrated.progressBarMode, 'floor_bottom');
+
+  const viewerSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/floating_viewer.js'), 'utf8');
+  const styleSrc = fs.readFileSync(path.join(ROOT_DIR, 'style.css'), 'utf8');
+  assert.equal(viewerSrc.includes('lni-floating-close'), false);
+  assert.equal(styleSrc.includes('#lni-floating-close'), false);
+
+  console.log('\n[ALL 8 TEST SUITES PASSED] Zero errors.');
 }
 
 runAllTests().catch((err) => {

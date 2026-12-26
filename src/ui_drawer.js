@@ -12,7 +12,7 @@ import {
   updateSettings,
 } from './config.js';
 import { extractCharacterAnchorsViaLlm, fetchAvailableLlmModels } from './director.js';
-import { syncAllVisibleFloors } from './floor_renderer.js';
+import { refreshActiveProgressBars, syncAllVisibleFloors } from './floor_renderer.js';
 import { fetchNaiQuota, getCachedQuota } from './nai_client.js';
 import { extractStyleCardFromNaiPng } from './zip_png.js';
 
@@ -104,7 +104,7 @@ export function mountWandMenuEntry() {
   item.className = 'list-group-item flex-container flexGap5 interactable';
   item.setAttribute('role', 'button');
   item.setAttribute('tabindex', '0');
-  item.innerHTML = '<i class="fa-solid fa-palette"></i><span>灵绘每楼生图</span>';
+  item.innerHTML = '<i class="fa-solid fa-palette"></i><span>🎨 CN的文生图插件</span>';
   item.addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -129,7 +129,7 @@ export function mountExtensionSettingsSummary() {
   wrapper.className = 'inline-drawer';
   wrapper.innerHTML = `
     <div class="inline-drawer-toggle inline-drawer-header">
-      <b>Luker 灵绘 (NAI Illustrator)</b>
+      <b>🎨 CN的文生图插件</b>
       <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
     </div>
     <div class="inline-drawer-content">
@@ -148,7 +148,7 @@ export function mountExtensionSettingsSummary() {
         </div>
         <button type="button" id="lni-open-from-ext" class="lni-btn lni-btn-primary">
           <i class="fa-solid fa-sliders"></i>
-          <span>打开灵绘工作台</span>
+          <span>打开文生图工作台</span>
         </button>
       </div>
     </div>
@@ -251,6 +251,44 @@ function renderControlTab(settings) {
           4
         )}
       </div>
+      <div class="lni-field">
+        <label>插图面板毛玻璃布局</label>
+        ${segGroup(
+          'cardGlassStyle',
+          settings.cardGlassStyle,
+          [
+            { value: 'frost_a', label: '磨砂 A 清透' },
+            { value: 'frost_b', label: '磨砂 B 冰晶' },
+            { value: 'frost_c', label: '磨砂 C 分离' },
+          ],
+          3
+        )}
+      </div>
+      <div class="lni-field">
+        <label>生图进度横条位置</label>
+        ${segGroup(
+          'progressBarMode',
+          settings.progressBarMode,
+          [
+            { value: 'floor_bottom', label: '楼内底部满宽' },
+            { value: 'top_popup', label: '酒馆顶部弹出' },
+            { value: 'none', label: '不显示' },
+          ],
+          3
+        )}
+      </div>
+      ${switchRow(
+        'showCardEngineToggle',
+        '卡片显示「切换模型」按钮',
+        '默认关闭；开启后可在单张图右下角直接切 V4.5 / V5 重画',
+        settings.showCardEngineToggle
+      )}
+      ${switchRow(
+        'showCardPromptEdit',
+        '卡片显示「改词重画」按钮',
+        '默认关闭；开启后可在单张图右下角微调提示词重画',
+        settings.showCardPromptEdit
+      )}
     </div>
 
     <div class="lni-card">
@@ -524,7 +562,8 @@ function bindSheetEvents(sheet) {
       const key = el.getAttribute('data-lni-toggle');
       updateSettings({ [key]: el.checked });
       refreshSummaryCard();
-      syncAllVisibleFloors();
+      syncAllVisibleFloors({ forceRemount: true });
+      refreshActiveProgressBars();
     });
   });
 
@@ -536,7 +575,8 @@ function bindSheetEvents(sheet) {
       updateSettings({ [key]: val });
       renderWorkbenchContent();
       refreshSummaryCard();
-      syncAllVisibleFloors();
+      syncAllVisibleFloors({ forceRemount: true });
+      refreshActiveProgressBars();
     });
   });
 
@@ -820,7 +860,7 @@ function renderWorkbenchContent() {
       <div class="lni-sheet-title-wrap">
         <div class="lni-sheet-title">
           <i class="fa-solid fa-palette"></i>
-          <span>Luker 灵绘工作台</span>
+          <span>🎨 CN的文生图插件</span>
         </div>
         <div class="lni-sheet-sub">${escapeHtml(activeStyle.name)} · 每楼 ${settings.imagesPerFloor} 张</div>
       </div>

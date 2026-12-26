@@ -4,9 +4,9 @@ const MAX_SCALE = 7.0;
 let backdropEl = null;
 let stageEl = null;
 let imgEl = null;
-let closeBtnEl = null;
 let isOpen = false;
 let inlineRescueInstalled = false;
+let singleTapCloseTimer = null;
 
 const state = {
   tx: 0,
@@ -34,7 +34,15 @@ const state = {
   lastTapTime: 0,
   lastTapX: 0,
   lastTapY: 0,
+  hadMultiTouch: false,
 };
+
+function clearSingleTapTimer() {
+  if (singleTapCloseTimer) {
+    clearTimeout(singleTapCloseTimer);
+    singleTapCloseTimer = null;
+  }
+}
 
 function getViewportSize() {
   const vv = typeof window !== 'undefined' ? window.visualViewport : null;
@@ -49,10 +57,9 @@ function clampScale(s) {
 }
 
 function applyTransform(animated = false) {
-  if (!stageEl || !closeBtnEl) return;
+  if (!stageEl) return;
   stageEl.style.transition = animated ? 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)' : 'none';
   stageEl.style.transform = `translate3d(${state.tx}px, ${state.ty}px, 0) scale(${state.scale}) rotate(${state.rot}deg)`;
-  closeBtnEl.style.transform = `translate(-50%, -50%) rotate(${-state.rot}deg) scale(${1 / state.scale})`;
 }
 
 function fitInitialDimensions() {
@@ -108,7 +115,6 @@ function beginPinch() {
 }
 
 function handleStagePointerDown(e) {
-  if (e.target === closeBtnEl || closeBtnEl?.contains(e.target)) return;
   e.preventDefault();
   e.stopPropagation();
 
@@ -121,13 +127,19 @@ function handleStagePointerDown(e) {
   state.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY });
 
   if (state.pointers.size === 1) {
+    state.hadMultiTouch = false;
     state.dragPointerId = e.pointerId;
     state.dragStartX = e.clientX;
     state.dragStartY = e.clientY;
     state.dragStartTx = state.tx;
     state.dragStartTy = state.ty;
-  } else if (state.pointers.size === 2) {
-    beginPinch();
+  } else if (state.pointers.size >= 2) {
+    state.hadMultiTouch = true;
+    clearSingleTapTimer();
+    state.lastTapTime = 0;
+    if (state.pointers.size === 2) {
+      beginPinch();
+    }
   }
 }
 
@@ -155,6 +167,9 @@ function handleStagePointerMove(e) {
     state.ty = m.midY - cy - anchorRelY * ratio;
     applyTransform(false);
   } else if (state.pointers.size === 1 && state.dragPointerId === e.pointerId) {
+    if (Math.hypot(e.clientX - prev.startX, e.clientY - prev.startY) >= 10) {
+      clearSingleTapTimer();
+    }
     state.tx = state.dragStartTx + (e.clientX - state.dragStartX);
     state.ty = state.dragStartTy + (e.clientY - state.dragStartY);
     applyTransform(false);
@@ -180,21 +195,28 @@ function handleDoubleTapAt(clientX, clientY) {
 function handleStagePointerUp(e) {
   const info = state.pointers.get(e.pointerId);
   const wasSingle = state.pointers.size === 1;
+  const isCancel = e.type === 'pointercancel';
   state.pointers.delete(e.pointerId);
 
-  if (wasSingle && info) {
+  if (!isCancel && wasSingle && info && !state.hadMultiTouch) {
     const moveDist = Math.hypot(e.clientX - info.startX, e.clientY - info.startY);
-    if (moveDist < 12) {
+    if (moveDist < 10) {
       const now = Date.now();
       const dt = now - state.lastTapTime;
       const tapDist = Math.hypot(e.clientX - state.lastTapX, e.clientY - state.lastTapY);
-      if (dt < 280 && tapDist < 14) {
+      if (dt < 230 && tapDist < 18) {
+        clearSingleTapTimer();
         state.lastTapTime = 0;
         handleDoubleTapAt(e.clientX, e.clientY);
       } else {
+        clearSingleTapTimer();
         state.lastTapTime = now;
         state.lastTapX = e.clientX;
         state.lastTapY = e.clientY;
+        singleTapCloseTimer = setTimeout(() => {
+          singleTapCloseTimer = null;
+          closeFloatingViewer();
+        }, 235);
       }
     }
   }
@@ -208,6 +230,7 @@ function handleStagePointerUp(e) {
     state.dragStartTy = state.ty;
   } else if (state.pointers.size === 0) {
     state.dragPointerId = null;
+    state.hadMultiTouch = false;
   }
 }
 
@@ -249,22 +272,9 @@ function ensureViewerDom() {
   imgEl.draggable = false;
   imgEl.alt = '插图预览';
 
-  closeBtnEl = document.createElement('button');
-  closeBtnEl.id = 'lni-floating-close';
-  closeBtnEl.type = 'button';
-  closeBtnEl.setAttribute('aria-label', '关闭预览');
-  closeBtnEl.textContent = '✕';
-
   stageEl.appendChild(imgEl);
-  stageEl.appendChild(closeBtnEl);
   backdropEl.appendChild(stageEl);
   document.body.appendChild(backdropEl);
-
-  closeBtnEl.addEventListener('click', (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    closeFloatingViewer();
-  });
 
   backdropEl.addEventListener('pointerdown', (e) => {
     if (e.target === backdropEl) {
@@ -299,9 +309,11 @@ function ensureViewerDom() {
 export function openFloatingViewer(src, alt = '插图预览') {
   if (!src || typeof document === 'undefined') return;
   ensureViewerDom();
+  clearSingleTapTimer();
   state.pointers.clear();
   state.dragPointerId = null;
   state.lastTapTime = 0;
+  state.hadMultiTouch = false;
 
   imgEl.alt = alt || '插图预览';
   if (imgEl.src !== src) {
@@ -317,10 +329,13 @@ export function openFloatingViewer(src, alt = '插图预览') {
 }
 
 export function closeFloatingViewer() {
+  clearSingleTapTimer();
   if (!backdropEl) return;
   isOpen = false;
   state.pointers.clear();
   state.dragPointerId = null;
+  state.lastTapTime = 0;
+  state.hadMultiTouch = false;
   backdropEl.hidden = true;
 }
 

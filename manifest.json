@@ -1,12 +1,12 @@
 {
-  "display_name": "Luker 灵绘 (NAI Illustrator)",
+  "display_name": "🎨 CN的文生图插件",
   "loading_order": 55,
   "requires": [],
   "optional": [],
   "js": "index.js",
   "css": "style.css",
   "author": "CNAkria",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "homePage": "https://github.com/CNAkria/luker-nai-illustrator",
   "auto_update": true
 }

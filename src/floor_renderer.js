@@ -15,6 +15,7 @@ const busyFloors = new Set();
 const busyShots = new Set();
 const unblurredShots = new Set();
 const expandedCollapsedShots = new Set();
+const activeProgressByFloor = new Map();
 
 let callbacks = {
   onOpenDrawer: () => {},
@@ -143,7 +144,7 @@ function updateFloorButtonVisual(mesEl, mesId) {
     btn.title = '正在分镜并生成本楼插图';
   } else {
     btn.removeAttribute('data-shot-count');
-    btn.title = '灵绘生图（长按打开工作台）';
+    btn.title = '🎨 CN的文生图插件（长按打开工作台）';
   }
 }
 
@@ -235,6 +236,7 @@ function createShotCardElement(mesId, shot, settings) {
   figure.className = 'lni-shot-card';
   figure.setAttribute('data-lni-ignore', '1');
   figure.setAttribute('data-lni-shot-id', shot.id);
+  figure.setAttribute('data-glass-style', settings.cardGlassStyle || 'frost_a');
 
   const shotBusyKey = `${mesId}:${shot.id}`;
   const isShotBusy = busyShots.has(shotBusyKey);
@@ -307,18 +309,16 @@ function createShotCardElement(mesId, shot, settings) {
   const footer = document.createElement('figcaption');
   footer.className = 'lni-shot-footer';
 
-  const metaLeft = document.createElement('div');
-  metaLeft.className = 'lni-shot-meta';
+  const leftStack = document.createElement('div');
+  leftStack.className = 'lni-left-stack';
+
+  const leftRow1 = document.createElement('div');
+  leftRow1.className = 'lni-left-row1';
 
   const stageSpan = document.createElement('span');
   stageSpan.className = 'lni-stage-tag';
   stageSpan.textContent = `#${shot.shotIndex} ${shot.stageLabel || '定格'}`;
-  metaLeft.appendChild(stageSpan);
-
-  const titleSpan = document.createElement('span');
-  titleSpan.className = 'lni-shot-title';
-  titleSpan.textContent = shot.titleZh || '';
-  metaLeft.appendChild(titleSpan);
+  leftRow1.appendChild(stageSpan);
 
   const engineSpan = document.createElement('span');
   engineSpan.className = `lni-engine-badge ${shot.engine === 'v5' ? 'is-v5' : 'is-v45'}`;
@@ -326,46 +326,60 @@ function createShotCardElement(mesId, shot, settings) {
   if (shot.fallbackReason === 'low_v5_battery') {
     engineSpan.title = 'V5 周常电量低于阈值，已自动切换配对 V4.5 画风';
   }
-  metaLeft.appendChild(engineSpan);
+  leftRow1.appendChild(engineSpan);
 
-  const historyList = Array.isArray(shot.history) ? shot.history : [];
-  if (historyList.length > 1) {
-    const activeIdx = Math.max(0, Math.min(historyList.length - 1, Number(shot.activeHistoryIndex || 0)));
-    const pager = document.createElement('span');
-    pager.className = 'lni-history-pager';
+  const leftRow2 = document.createElement('div');
+  leftRow2.className = 'lni-left-row2';
+  leftRow2.textContent = shot.titleZh || shot.stageLabel || '插图定格';
 
-    const prevBtn = document.createElement('button');
-    prevBtn.type = 'button';
-    prevBtn.className = 'lni-pager-btn';
-    prevBtn.textContent = '‹';
-    prevBtn.title = '上一版本';
-    prevBtn.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      switchShotHistory(mesId, shot.id, -1);
-    });
-
-    const label = document.createElement('span');
-    label.className = 'lni-pager-num';
-    label.textContent = `${activeIdx + 1}/${historyList.length}`;
-
-    const nextBtn = document.createElement('button');
-    nextBtn.type = 'button';
-    nextBtn.className = 'lni-pager-btn';
-    nextBtn.textContent = '›';
-    nextBtn.title = '下一版本';
-    nextBtn.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      switchShotHistory(mesId, shot.id, 1);
-    });
-
-    pager.append(prevBtn, label, nextBtn);
-    metaLeft.appendChild(pager);
-  }
+  leftStack.append(leftRow1, leftRow2);
 
   const actionsRight = document.createElement('div');
   actionsRight.className = 'lni-shot-actions';
+
+  const historyList = Array.isArray(shot.history) ? shot.history : [];
+  const total = Math.max(1, historyList.length);
+  const activeIdx =
+    historyList.length > 0
+      ? Math.max(0, Math.min(historyList.length - 1, Number(shot.activeHistoryIndex || 0)))
+      : 0;
+  const pagerDisabled = total <= 1 || isShotBusy;
+
+  const dualPager = document.createElement('div');
+  dualPager.className = 'lni-dual-slot-pager';
+
+  const prevBtn = document.createElement('button');
+  prevBtn.type = 'button';
+  prevBtn.className = 'lni-dual-nav';
+  prevBtn.title = '上一版本';
+  prevBtn.setAttribute('aria-label', '上一版本');
+  prevBtn.disabled = pagerDisabled;
+  prevBtn.innerHTML = '<i class="fa-solid fa-chevron-left"></i>';
+  prevBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    switchShotHistory(mesId, shot.id, -1);
+  });
+
+  const countSpan = document.createElement('span');
+  countSpan.className = 'lni-dual-count';
+  countSpan.textContent = `${activeIdx + 1}/${total}`;
+
+  const nextBtn = document.createElement('button');
+  nextBtn.type = 'button';
+  nextBtn.className = 'lni-dual-nav';
+  nextBtn.title = '下一版本';
+  nextBtn.setAttribute('aria-label', '下一版本');
+  nextBtn.disabled = pagerDisabled;
+  nextBtn.innerHTML = '<i class="fa-solid fa-chevron-right"></i>';
+  nextBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    switchShotHistory(mesId, shot.id, 1);
+  });
+
+  dualPager.append(prevBtn, countSpan, nextBtn);
+  actionsRight.appendChild(dualPager);
 
   const makeActionBtn = (iconClass, title, onClick) => {
     const b = document.createElement('button');
@@ -391,32 +405,36 @@ function createShotCardElement(mesId, shot, settings) {
     })
   );
 
-  actionsRight.appendChild(
-    makeActionBtn(
-      'fa-solid fa-repeat',
-      shot.engine === 'v5' ? '切换 V4.5 重画' : '切换 V5 重画',
-      () => {
-        redrawSingleShot(mesId, shot.id, { toggleEngine: true }).catch((err) => {
-          callbacks.onToast?.(err?.message || '切换引擎重画失败', 'error');
-        });
-      }
-    )
-  );
-
-  actionsRight.appendChild(
-    makeActionBtn('fa-solid fa-pen-to-square', '改词重画', () => {
-      callbacks.onOpenShotEditor?.({
-        mesId,
-        shot,
-        onSubmit: async ({ scenePrompt, orientation }) => {
-          await redrawSingleShot(mesId, shot.id, {
-            overridePrompt: scenePrompt,
-            overrideOrientation: orientation,
+  if (settings.showCardEngineToggle === true) {
+    actionsRight.appendChild(
+      makeActionBtn(
+        'fa-solid fa-repeat',
+        shot.engine === 'v5' ? '切换 V4.5 重画' : '切换 V5 重画',
+        () => {
+          redrawSingleShot(mesId, shot.id, { toggleEngine: true }).catch((err) => {
+            callbacks.onToast?.(err?.message || '切换引擎重画失败', 'error');
           });
-        },
-      });
-    })
-  );
+        }
+      )
+    );
+  }
+
+  if (settings.showCardPromptEdit === true) {
+    actionsRight.appendChild(
+      makeActionBtn('fa-solid fa-pen-to-square', '改词重画', () => {
+        callbacks.onOpenShotEditor?.({
+          mesId,
+          shot,
+          onSubmit: async ({ scenePrompt, orientation }) => {
+            await redrawSingleShot(mesId, shot.id, {
+              overridePrompt: scenePrompt,
+              overrideOrientation: orientation,
+            });
+          },
+        });
+      })
+    );
+  }
 
   actionsRight.appendChild(
     makeActionBtn('fa-solid fa-download', '原图保存', () => {
@@ -434,7 +452,7 @@ function createShotCardElement(mesId, shot, settings) {
     );
   }
 
-  footer.append(metaLeft, actionsRight);
+  footer.append(leftStack, actionsRight);
   figure.appendChild(footer);
   return figure;
 }
@@ -447,27 +465,87 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
-function showProgressPill(mesEl, text) {
-  if (!mesEl) return;
-  const mesText = mesEl.querySelector('.mes_text');
-  if (!mesText) return;
-  let pill = mesText.querySelector('.lni-floor-progress');
-  if (!pill) {
-    pill = document.createElement('div');
-    pill.className = 'lni-floor-progress';
-    pill.setAttribute('data-lni-ignore', '1');
-    const choiceDock = mesText.querySelector('.sw-choice-dock');
-    if (choiceDock) {
-      mesText.insertBefore(pill, choiceDock);
-    } else {
-      mesText.appendChild(pill);
-    }
-  }
-  pill.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i><span>${escapeHtml(text)}</span>`;
+function removeTopProgressBar() {
+  if (typeof document === 'undefined') return;
+  document.getElementById('lni-top-progress-bar')?.remove();
 }
 
-function clearProgressPill(mesEl) {
-  mesEl?.querySelectorAll('.lni-floor-progress')?.forEach((el) => el.remove());
+function removeAllFloorProgressBars() {
+  if (typeof document === 'undefined') return;
+  document.querySelectorAll('#chat .mes .lni-floor-progress').forEach((el) => el.remove());
+}
+
+export function refreshActiveProgressBars() {
+  if (typeof document === 'undefined') return;
+  const settings = getSettings();
+  const mode = settings.progressBarMode || 'floor_bottom';
+
+  if (mode === 'none' || activeProgressByFloor.size === 0) {
+    removeAllFloorProgressBars();
+    removeTopProgressBar();
+    return;
+  }
+
+  if (mode === 'top_popup') {
+    removeAllFloorProgressBars();
+    const entries = Array.from(activeProgressByFloor.entries());
+    const [mesId, info] = entries[entries.length - 1];
+    let bar = document.getElementById('lni-top-progress-bar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'lni-top-progress-bar';
+      bar.setAttribute('data-lni-ignore', '1');
+      document.body.appendChild(bar);
+    }
+    const topAnchor = document.querySelector('#top-bar, #top-settings-holder');
+    const bottom = topAnchor ? topAnchor.getBoundingClientRect().bottom : 0;
+    if (bottom > 0 && bottom < 120) {
+      bar.style.top = `${Math.round(bottom + 6)}px`;
+    } else {
+      bar.style.top = 'calc(44px + env(safe-area-inset-top, 0px))';
+    }
+    bar.innerHTML = `<div class="lni-progress-left"><i class="fa-solid fa-spinner fa-spin"></i><span class="lni-progress-text">#${mesId} 楼 · ${escapeHtml(info.text)}</span></div><span class="lni-progress-badge">${escapeHtml(info.badge)}</span>`;
+    return;
+  }
+
+  removeTopProgressBar();
+  document.querySelectorAll('#chat .mes[mesid]').forEach((el) => {
+    const id = Number(el.getAttribute('mesid'));
+    if (!activeProgressByFloor.has(id)) {
+      el.querySelectorAll('.lni-floor-progress').forEach((p) => p.remove());
+    }
+  });
+
+  for (const [mesId, info] of activeProgressByFloor.entries()) {
+    const mesEl = getFloorElement(mesId);
+    const mesText = mesEl?.querySelector('.mes_text');
+    if (!mesText) continue;
+    let bar = mesText.querySelector('.lni-floor-progress');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.className = 'lni-floor-progress';
+      bar.setAttribute('data-lni-ignore', '1');
+    }
+    const choiceDock = mesText.querySelector('.sw-choice-dock');
+    if (choiceDock) {
+      if (bar.nextElementSibling !== choiceDock) {
+        mesText.insertBefore(bar, choiceDock);
+      }
+    } else if (mesText.lastElementChild !== bar) {
+      mesText.appendChild(bar);
+    }
+    bar.innerHTML = `<div class="lni-progress-left"><i class="fa-solid fa-spinner fa-spin"></i><span class="lni-progress-text">${escapeHtml(info.text)}</span></div><span class="lni-progress-badge">${escapeHtml(info.badge)}</span>`;
+  }
+}
+
+function setFloorProgress(mesId, text, badge = '处理中') {
+  activeProgressByFloor.set(Number(mesId), { text, badge });
+  refreshActiveProgressBars();
+}
+
+function clearFloorProgress(mesId) {
+  activeProgressByFloor.delete(Number(mesId));
+  refreshActiveProgressBars();
 }
 
 export function mountFloorIllustrations(mesId) {
@@ -486,7 +564,8 @@ export function mountFloorIllustrations(mesId) {
 
   const settings = getSettings();
   const layoutMode = settings.layoutMode || record.layoutMode || 'interleaved';
-  const choiceDock = mesTextEl.querySelector('.sw-choice-dock');
+  const bottomInsertBefore =
+    mesTextEl.querySelector('.lni-floor-progress') || mesTextEl.querySelector('.sw-choice-dock');
 
   if (layoutMode === 'bottom') {
     const gallery = document.createElement('div');
@@ -495,11 +574,12 @@ export function mountFloorIllustrations(mesId) {
     for (const shot of readyShots) {
       gallery.appendChild(createShotCardElement(mesId, shot, settings));
     }
-    if (choiceDock) {
-      mesTextEl.insertBefore(gallery, choiceDock);
+    if (bottomInsertBefore) {
+      mesTextEl.insertBefore(gallery, bottomInsertBefore);
     } else {
       mesTextEl.appendChild(gallery);
     }
+    if (activeProgressByFloor.has(Number(mesId))) refreshActiveProgressBars();
     return;
   }
 
@@ -511,11 +591,12 @@ export function mountFloorIllustrations(mesId) {
     for (const shot of readyShots) {
       fallbackGallery.appendChild(createShotCardElement(mesId, shot, settings));
     }
-    if (choiceDock) {
-      mesTextEl.insertBefore(fallbackGallery, choiceDock);
+    if (bottomInsertBefore) {
+      mesTextEl.insertBefore(fallbackGallery, bottomInsertBefore);
     } else {
       mesTextEl.appendChild(fallbackGallery);
     }
+    if (activeProgressByFloor.has(Number(mesId))) refreshActiveProgressBars();
     return;
   }
 
@@ -538,9 +619,10 @@ export function mountFloorIllustrations(mesId) {
     anchorNode.insertAdjacentElement('afterend', card);
     lastInsertedAfterBlock.set(targetBlock, card);
   }
+  if (activeProgressByFloor.has(Number(mesId))) refreshActiveProgressBars();
 }
 
-export function syncAllVisibleFloors() {
+export function syncAllVisibleFloors({ forceRemount = false } = {}) {
   if (typeof document === 'undefined') return;
   const nodes = document.querySelectorAll('#chat .mes[mesid]');
   nodes.forEach((mesEl) => {
@@ -550,10 +632,11 @@ export function syncAllVisibleFloors() {
     const rec = getFloorSwipeRecord(mesId);
     const expectedCount = (rec?.shots || []).filter((s) => s?.imageUrl).length;
     const currentCount = mesEl.querySelectorAll('.lni-shot-card').length;
-    if (expectedCount !== currentCount) {
+    if ((forceRemount && expectedCount > 0) || expectedCount !== currentCount) {
       mountFloorIllustrations(mesId);
     }
   });
+  refreshActiveProgressBars();
 }
 
 export function startFloorRedrawObserver() {
@@ -628,7 +711,7 @@ export async function generateForFloor(mesId, { isRedraw = false, customShotCoun
 
   busyFloors.add(idx);
   updateFloorButtonVisual(mesEl, idx);
-  showProgressPill(mesEl, `正在由分镜导演规划 ${shotCount} 张画面`);
+  setFloorProgress(idx, `正在由分镜导演规划 ${shotCount} 张画面`, '分镜中');
 
   try {
     const recentMessages = ctx.chat.slice(Math.max(0, idx - 2), idx);
@@ -650,9 +733,10 @@ export async function generateForFloor(mesId, { isRedraw = false, customShotCoun
 
     for (let i = 0; i < plan.shots.length; i += 1) {
       const planned = plan.shots[i];
-      showProgressPill(
-        getFloorElement(idx),
-        `正在绘制第 ${i + 1}/${plan.shots.length} 张 · ${planned.stageLabel}`
+      setFloorProgress(
+        idx,
+        `正在绘制 · ${planned.stageLabel || '插图定格'}`,
+        `${i + 1}/${plan.shots.length}`
       );
 
       const generated = await generateIllustrationWithNai({
@@ -708,7 +792,7 @@ export async function generateForFloor(mesId, { isRedraw = false, customShotCoun
     return nextRecord;
   } finally {
     busyFloors.delete(idx);
-    clearProgressPill(getFloorElement(idx));
+    clearFloorProgress(idx);
     updateFloorButtonVisual(getFloorElement(idx), idx);
   }
 }
