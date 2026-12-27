@@ -98,6 +98,9 @@ export const DEFAULT_SETTINGS = {
   stripNamesakes: true,
   promptAssemblyMode: 'v4_multi_char',
   enhanceCharacterAndPurify: true,
+  workbenchFullscreen: false,
+  galleryColumns: 2,
+  galleryFavorites: [],
   customStyles: [],
   characterAnchors: {},
 };
@@ -183,6 +186,22 @@ export function hydrateSettings(raw) {
     ? merged.promptAssemblyMode
     : 'v4_multi_char';
   merged.enhanceCharacterAndPurify = Boolean(merged.enhanceCharacterAndPurify);
+  merged.workbenchFullscreen = Boolean(merged.workbenchFullscreen);
+  merged.galleryColumns = clampInt(merged.galleryColumns, 1, 3, 2);
+  if (Array.isArray(merged.galleryFavorites)) {
+    const seenFavs = new Set();
+    const cleanFavs = [];
+    for (const entry of merged.galleryFavorites) {
+      const key = typeof entry === 'string' ? entry.trim() : '';
+      if (!key || seenFavs.has(key)) continue;
+      seenFavs.add(key);
+      cleanFavs.push(key);
+      if (cleanFavs.length >= 2000) break;
+    }
+    merged.galleryFavorites = cleanFavs;
+  } else {
+    merged.galleryFavorites = [];
+  }
   if (isV1Migration) {
     merged.promptAssemblyMode = 'v4_multi_char';
     merged.enhanceCharacterAndPurify = true;
@@ -334,4 +353,30 @@ export function setCharacterAnchors(charKey, anchors, settings = getSettings()) 
   const normalized = (Array.isArray(anchors) ? anchors : []).map(normalizeAnchorEntry).filter(Boolean);
   const nextMap = { ...(settings.characterAnchors || {}), [charKey]: normalized };
   return updateSettings({ characterAnchors: nextMap });
+}
+
+export function isGalleryFavorited(favKey, settings = getSettings()) {
+  const key = typeof favKey === 'string' ? favKey.trim() : '';
+  if (!key) return false;
+  const list = Array.isArray(settings?.galleryFavorites) ? settings.galleryFavorites : [];
+  return list.includes(key);
+}
+
+export function toggleGalleryFavorite(favKey) {
+  const key = typeof favKey === 'string' ? favKey.trim() : '';
+  if (!key) return { favorited: false, favorites: getSettings().galleryFavorites || [] };
+  const settings = getSettings();
+  const list = Array.isArray(settings.galleryFavorites) ? [...settings.galleryFavorites] : [];
+  const idx = list.indexOf(key);
+  let favorited = false;
+  if (idx >= 0) {
+    list.splice(idx, 1);
+    favorited = false;
+  } else {
+    list.unshift(key);
+    if (list.length > 2000) list.length = 2000;
+    favorited = true;
+  }
+  const next = updateSettings({ galleryFavorites: list });
+  return { favorited, favorites: next.galleryFavorites };
 }

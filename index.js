@@ -109,7 +109,7 @@ function bootstrap() {
   initGalleryDrawer({
     onOpenWorkbench: () => openWorkbenchDrawer(),
     onStyleChanged: () => refreshSummaryCard(),
-    onToast: (msg, type) => showToast(msg, type),
+    onToast: (msg, type, dur) => showToast(msg, type, dur),
   });
   setGalleryOpener((opts) => openGalleryDrawer(opts));
 
@@ -117,7 +117,7 @@ function bootstrap() {
     onOpenDrawer: () => openWorkbenchDrawer(),
     onOpenGallery: (opts) => openGalleryDrawer(opts),
     onOpenShotEditor: (opts) => openShotPromptEditor(opts),
-    onToast: (msg, type) => showToast(msg, type),
+    onToast: (msg, type, dur) => showToast(msg, type, dur),
   });
 
   installInlineImageRescue(getSettings);

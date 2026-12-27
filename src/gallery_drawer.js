@@ -3,7 +3,9 @@ import {
   getContextSafe,
   getCurrentCharacterName,
   getSettings,
+  isGalleryFavorited,
   sanitizeFolderName,
+  toggleGalleryFavorite,
   updateSettings,
 } from './config.js';
 import {
@@ -18,12 +20,13 @@ import {
 import { openFloatingViewer } from './floating_viewer.js';
 import { getFloorSwipeRecord, setShotHistoryIndex } from './floor_renderer.js';
 
-const PAGE_SIZE = 24;
+const PAGE_SIZE = 36;
 const SEARCH_DEBOUNCE_MS = 180;
 const FLOOR_ENABLED_SUITES = new Set(['v45_64', 'bench_4m', 'adaze_62']);
 
 const AGY_GROUP_FILTERS = [
   { id: 'all', label: '全部' },
+  { id: 'favorites', label: '♥ 收藏' },
   { id: 'fetish_366', label: '重口瑟图(366)' },
   { id: 'zero_240', label: '零点40画风(240)' },
   { id: 'blind_32', label: '4N/4C双盲(32)' },
@@ -64,8 +67,17 @@ let agyFloorFilter = 'all'; // 'all' | number
 let agyStyleFilterId = '';
 let agyStyleFilterLabel = '';
 let agySearchQuery = '';
+let agyShuffleSeed = 0; // 0 = default order; >0 = deterministic shuffle seed
 let agyVisibleCount = PAGE_SIZE;
 let agySearchDebounceTimer = null;
+
+let currentAgyRenderedList = [];
+let currentChatPlaylist = [];
+
+let stickyCollapsed = false;
+let stickyManualCollapsed = false;
+let lastBodyScrollTop = 0;
+let infiniteObserver = null;
 
 let agyVaultLoading = false;
 let agyVaultError = '';
@@ -98,9 +110,13 @@ export function getGalleryStateForTest() {
     agyStyleFilterId,
     agyStyleFilterLabel,
     agySearchQuery,
+    agyShuffleSeed,
+    galleryColumns: getSettings().galleryColumns || 2,
+    stickyCollapsed,
     agyVaultLoading,
     agyVaultError,
     vaultLoaded: isAgyTrialsVaultLoaded(),
+    renderedCount: currentAgyRenderedList.length,
   };
 }
 
@@ -109,6 +125,7 @@ export function resetGalleryStateForTest() {
     clearTimeout(agySearchDebounceTimer);
     agySearchDebounceTimer = null;
   }
+  disconnectInfiniteObserver();
   activeSource = 'chat';
   renderedStickyMode = '';
   chatFloorFilter = 'all';
@@ -121,7 +138,13 @@ export function resetGalleryStateForTest() {
   agyStyleFilterId = '';
   agyStyleFilterLabel = '';
   agySearchQuery = '';
+  agyShuffleSeed = 0;
   agyVisibleCount = PAGE_SIZE;
+  currentAgyRenderedList = [];
+  currentChatPlaylist = [];
+  stickyCollapsed = false;
+  stickyManualCollapsed = false;
+  lastBodyScrollTop = 0;
   agyVaultLoading = false;
   agyVaultError = '';
   agySearchIndexCache = new WeakMap();
@@ -161,6 +184,33 @@ export function normalizeAgyModelKey(raw) {
   if (s === '4h' || s === '4h_xhigh' || s === 'hydrogen') return '4h';
   if (s === '4he' || s === 'helium' || s === 'helium_xhigh') return '4he';
   return s;
+}
+
+export function shuffleWithSeed(list, seed) {
+  const arr = Array.isArray(list) ? [...list] : [];
+  const sNum = Number(seed) >>> 0;
+  if (!sNum || arr.length <= 1) return arr;
+
+  // Mulberry32 deterministic PRNG + Fisher-Yates shuffle
+  let a = sNum;
+  const nextRand = () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  for (let i = arr.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(nextRand() * (i + 1));
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  return arr;
+}
+
+function makeFreshShuffleSeed() {
+  return ((Date.now() & 0x7fffffff) ^ Math.floor(Math.random() * 0x7fffffff)) || 1337;
 }
 
 export function resolveGalleryCardImageState(
@@ -330,14 +380,17 @@ export function collectChatGalleryGroups(ctx = getContextSafe(), settings = getS
         group.seenUrls.add(imageUrl);
         if (baseName) group.seenNames.add(baseName);
         const styleObj = findStyleById(styleId || shot.styleId, settings);
+        const filename = baseName || `luker_f${mesId}_s${shot.shotIndex || 1}.png`;
         group.items.push({
           key: `chat_${mesId}_${shot.id}_${historyIndex ?? 'cur'}`,
+          favKey: `chat:${filename}`,
           mesId,
           shotId: shot.id,
           shotIndex: shot.shotIndex || 1,
           imageUrl,
-          filename: baseName || `luker_f${mesId}_s${shot.shotIndex || 1}.png`,
+          filename,
           engine: engine === 'v5' ? 'v5' : 'v45',
+          styleId: styleObj?.id || styleId || shot.styleId || '',
           styleName: styleObj?.name || '',
           titleZh: stripExcl(shot.titleZh || shot.stageLabel || `第 ${mesId} 楼插图`),
           seed: seed || shot.seed || '',
@@ -396,12 +449,14 @@ export function collectChatGalleryGroups(ctx = getContextSafe(), settings = getS
     group.seenNames.add(baseName);
     group.items.push({
       key: `disk_${mesId}_${baseName}`,
+      favKey: `chat:${baseName}`,
       mesId,
       shotId: null,
       shotIndex,
       imageUrl: url,
       filename: baseName,
       engine: 'v45',
+      styleId: '',
       styleName: '磁盘留存',
       titleZh: `#${mesId} 楼磁盘留存原图`,
       seed: '',
@@ -450,18 +505,26 @@ export function filterAgyCatalog({
   floor = agyFloorFilter,
   styleId = agyStyleFilterId,
   query = agySearchQuery,
+  favorites = null,
+  shuffleSeed = 0,
 } = {}) {
   const list = Array.isArray(items) ? items : [];
   const normModelFilter = model && model !== 'all' ? normalizeAgyModelKey(model) : '';
+  const favSet =
+    group === 'favorites'
+      ? new Set(Array.isArray(favorites) ? favorites : getSettings().galleryFavorites || [])
+      : null;
   const terms = String(query || '')
     .trim()
     .toLowerCase()
     .split(/[\s,，]+/)
     .filter(Boolean);
 
-  return list.filter((item) => {
+  const filtered = list.filter((item) => {
     if (group && group !== 'all') {
-      if (['4c', '4ch', '4n', '4h', '4he', 'helium'].includes(group)) {
+      if (group === 'favorites') {
+        if (!favSet.has(item.id)) return false;
+      } else if (['4c', '4ch', '4n', '4h', '4he', 'helium'].includes(group)) {
         if (normalizeAgyModelKey(item.modelKey) !== normalizeAgyModelKey(group)) return false;
       } else if (item.suite !== group) {
         return false;
@@ -480,6 +543,8 @@ export function filterAgyCatalog({
     }
     return true;
   });
+
+  return shuffleSeed ? shuffleWithSeed(filtered, shuffleSeed) : filtered;
 }
 
 function getFloorsForSuite(suiteId) {
@@ -492,6 +557,26 @@ function getFloorsForSuite(suiteId) {
         .map((it) => it.floor)
     )
   ).sort((a, b) => a - b);
+}
+
+function getAgyFavoritesCount() {
+  const favs = getSettings().galleryFavorites || [];
+  return favs.filter((k) => !String(k).startsWith('chat:')).length;
+}
+
+function getActiveFilterCount() {
+  if (activeSource === 'chat') {
+    return chatFloorFilter !== 'all' ? 1 : 0;
+  }
+  let n = 0;
+  if (agyGroupFilter !== 'all') n += 1;
+  if (agyEngineFilter !== 'all') n += 1;
+  if (agyModelFilter !== 'all') n += 1;
+  if (agyThemeFilter !== 'all') n += 1;
+  if (agyFloorFilter !== 'all') n += 1;
+  if (agyStyleFilterId) n += 1;
+  if (agySearchQuery.trim()) n += 1;
+  return n;
 }
 
 function formatAgyCardCornerTag(item) {
@@ -525,6 +610,27 @@ function formatAgyCardCornerTag(item) {
   return '初测';
 }
 
+function buildViewerSubtitleForAgyItem(item) {
+  const themeLabel =
+    item.theme === 'T1'
+      ? 'T1 胶衣绿帽'
+      : item.theme === 'T2'
+        ? 'T2 皮裤足交'
+        : item.theme === 'T3'
+          ? 'T3 胶套舔菊'
+          : '';
+  const mk = normalizeAgyModelKey(item.modelKey);
+  const mkLabel = mk === '4he' ? 'Helium' : mk ? mk.toUpperCase() : '';
+  return [
+    themeLabel || item.suiteLabel || '',
+    item.styleCode || '',
+    mkLabel,
+    item.engine === 'v5' ? 'V5' : 'V4.5',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
 function buildUnsyncedPlaceholderHtml(item) {
   const cornerTag = formatAgyCardCornerTag(item);
   return `
@@ -541,7 +647,10 @@ function buildUnsyncedPlaceholderHtml(item) {
 }
 
 function renderChatStickyBar(groups) {
+  const totalImages = groups.reduce((acc, g) => acc + g.items.length, 0);
+  const summary = groups.length > 0 ? `本局 ${totalImages} 张 · ${groups.length} 个楼层` : '本局暂无生图';
   return `
+    <div class="lni-gal-sub-line" id="lni-gallery-sub-text">${escapeHtml(summary)}</div>
     <div class="lni-gal-pill-strip" data-gal-strip="chat-floors">
       <button type="button" class="lni-gal-pill ${chatFloorFilter === 'all' ? 'is-active' : ''}" data-gal-chat-floor="all">全部楼层</button>
       ${groups
@@ -589,6 +698,7 @@ export function renderAgyPillsHtml(groupOverride = agyGroupFilter) {
   const showThemes = groupOverride === 'fetish_366';
   const showFloors = FLOOR_ENABLED_SUITES.has(groupOverride);
   const suiteFloors = showFloors ? getFloorsForSuite(groupOverride) : [];
+  const favCount = getAgyFavoritesCount();
 
   const themePillsHtml = showThemes
     ? `${AGY_THEME_FILTERS.map(
@@ -611,10 +721,11 @@ export function renderAgyPillsHtml(groupOverride = agyGroupFilter) {
 
   return `
     <div class="lni-gal-pill-strip" data-gal-strip="agy-group">
-      ${AGY_GROUP_FILTERS.map(
-        (g) =>
-          `<button type="button" class="lni-gal-pill ${agyGroupFilter === g.id ? 'is-active' : ''}" data-gal-agy-group="${escapeHtml(g.id)}">${escapeHtml(g.label)}</button>`
-      ).join('')}
+      ${AGY_GROUP_FILTERS.map((g) => {
+        const text = g.id === 'favorites' && favCount > 0 ? `♥ 收藏(${favCount})` : g.label;
+        const extraCls = g.id === 'favorites' ? 'is-fav-pill' : '';
+        return `<button type="button" class="lni-gal-pill ${extraCls} ${groupOverride === g.id ? 'is-active' : ''}" data-gal-agy-group="${escapeHtml(g.id)}">${escapeHtml(text)}</button>`;
+      }).join('')}
     </div>
     <div class="lni-gal-pill-strip" data-gal-strip="agy-sub">
       ${themePillsHtml}
@@ -633,6 +744,7 @@ export function renderAgyPillsHtml(groupOverride = agyGroupFilter) {
 
 function renderAgyStickyShellHtml() {
   return `
+    <div class="lni-gal-sub-line" id="lni-gallery-sub-text">全量画集 · 加载中</div>
     <div class="lni-gal-search-row">
       <div class="lni-gal-search-wrap">
         <i class="fa-solid fa-magnifying-glass lni-gal-search-icon" aria-hidden="true"></i>
@@ -654,16 +766,68 @@ function renderAgyStickyShellHtml() {
   `;
 }
 
+function renderSingleAgyCardHtml(item, itemIdx, cols, favSet, settings) {
+  const imgState = resolveGalleryCardImageState(item);
+  const tlLabel = formatAgyCardCornerTag(item);
+  const isFav = favSet.has(item.id);
+  const matchedStyle = cols === 1 && item.styleId ? findStyleById(item.styleId, settings) : null;
+
+  return `
+    <article class="lni-gal-card" data-agy-id="${escapeHtml(item.id)}" data-gal-list-idx="${itemIdx}">
+      <div class="lni-gal-media" data-agy-media-id="${escapeHtml(item.id)}" ${!imgState.showPlaceholder ? `data-gal-preview-idx="${itemIdx}" data-gal-preview-url="${escapeHtml(imgState.imgSrc)}" data-gal-preview-title="${escapeHtml(item.titleZh)}"` : ''}>
+        ${
+          imgState.showPlaceholder
+            ? buildUnsyncedPlaceholderHtml(item)
+            : `<img class="lni-gal-thumb" src="${escapeHtml(imgState.imgSrc)}" alt="${escapeHtml(item.titleZh)}" loading="lazy" decoding="async" data-agy-img-id="${escapeHtml(item.id)}" ${imgState.fallbackUrl ? `data-agy-fallback-url="${escapeHtml(imgState.fallbackUrl)}"` : ''} />
+               <span class="lni-gal-corner-tl">${escapeHtml(tlLabel)}</span>
+               <span class="lni-gal-corner-tr ${item.engine === 'v5' ? 'is-v5' : 'is-v45'}">${item.engine === 'v5' ? 'V5' : 'V4.5'}</span>
+               ${
+                 cols === 3
+                   ? `<span class="lni-gal-corner-bl">${escapeHtml(item.characterCn || tlLabel)}</span>
+                      <button type="button" class="lni-gal-fav-float ${isFav ? 'is-fav' : ''}" data-gal-fav-key="${escapeHtml(item.id)}" aria-label="${isFav ? '取消收藏' : '加入收藏'}" title="${isFav ? '取消收藏' : '加入收藏'}">
+                        <i class="${isFav ? 'fa-solid' : 'fa-regular'} fa-heart"></i>
+                      </button>`
+                   : ''
+               }`
+        }
+      </div>
+      <div class="lni-gal-foot">
+        <div class="lni-gal-card-title" title="${escapeHtml(item.titleZh)}">${escapeHtml(item.titleZh)}</div>
+        <div class="lni-gal-card-actions">
+          <button type="button" class="lni-gal-act-btn is-fav-btn ${isFav ? 'is-fav' : ''}" data-gal-fav-key="${escapeHtml(item.id)}" title="${isFav ? '取消收藏' : '加入收藏'}" aria-label="${isFav ? '取消收藏' : '加入收藏'}">
+            <i class="${isFav ? 'fa-solid' : 'fa-regular'} fa-heart"></i>
+          </button>
+          <button type="button" class="lni-gal-act-btn is-word" data-agy-prompt-id="${escapeHtml(item.id)}" title="查看与复制提示词" aria-label="查看提示词">词</button>
+          ${
+            matchedStyle
+              ? `<button type="button" class="lni-gal-act-btn is-style-chip" data-agy-apply-style="${escapeHtml(matchedStyle.id)}" title="套用此画风" aria-label="套用此画风">画风</button>`
+              : ''
+          }
+          ${
+            !imgState.showPlaceholder
+              ? `<button type="button" class="lni-gal-act-btn" data-gal-download-url="${escapeHtml(imgState.imgSrc)}" data-gal-download-name="${escapeHtml(item.filename)}" title="保存原图" aria-label="保存原图"><i class="fa-solid fa-download"></i></button>`
+              : ''
+          }
+        </div>
+      </div>
+    </article>`;
+}
+
 function renderChatGalleryBody(groups) {
+  const settings = getSettings();
+  const cols = settings.galleryColumns || 2;
+  const favSet = new Set(settings.galleryFavorites || []);
   const hasTarget = activeTargetMesId !== null && activeTargetMesId !== undefined && Number.isInteger(Number(activeTargetMesId));
   const targetExists = hasTarget && groups.some((g) => g.mesId === Number(activeTargetMesId));
+
+  currentChatPlaylist = [];
 
   if (groups.length === 0) {
     return `
       <div class="lni-gal-empty">
         <div class="lni-gal-empty-icon"><i class="fa-regular fa-images"></i></div>
         <div class="lni-gal-empty-title">本局聊天暂无生图记录</div>
-        <div class="lni-gal-empty-sub">轻点任意 AI 楼层第二排工具栏的画板图标即可生成插图，或切换到上方「全量画集」查阅基准画集。</div>
+        <div class="lni-gal-empty-sub">轻点任意 AI 楼层第二排工具栏的画板图标即可生成插图，或切换到上方「画集」查阅基准画集。</div>
       </div>
     `;
   }
@@ -678,56 +842,80 @@ function renderChatGalleryBody(groups) {
       ? groups
       : groups.filter((g) => g.mesId === Number(chatFloorFilter));
 
-  return `
-    ${noticeHtml}
-    ${visibleGroups
-      .map((g) => {
-        const isTarget = hasTarget && g.mesId === Number(activeTargetMesId);
-        return `
-        <section id="lni-gal-floor-${g.mesId}" class="lni-gal-floor-group ${isTarget ? 'is-target-floor' : ''}" data-gal-floor-id="${g.mesId}">
-          <div class="lni-gal-floor-head">
-            <div class="lni-gal-floor-title">
-              <span class="lni-gal-floor-badge">#${g.mesId} 楼</span>
-              <span class="lni-gal-floor-count">${g.items.length} 张原图</span>
-            </div>
-            <button type="button" class="lni-gal-jump-link" data-gal-jump="${g.mesId}">
-              <i class="fa-solid fa-location-arrow"></i>
-              <span>跳至该楼</span>
-            </button>
+  const html = visibleGroups
+    .map((g) => {
+      const isTarget = hasTarget && g.mesId === Number(activeTargetMesId);
+      return `
+      <section id="lni-gal-floor-${g.mesId}" class="lni-gal-floor-group ${isTarget ? 'is-target-floor' : ''}" data-gal-floor-id="${g.mesId}">
+        <div class="lni-gal-floor-head">
+          <div class="lni-gal-floor-title">
+            <span class="lni-gal-floor-badge">#${g.mesId} 楼</span>
+            <span class="lni-gal-floor-count">${g.items.length} 张原图</span>
           </div>
-          <div class="lni-gal-grid">
-            ${g.items
-              .map(
-                (item) => `
-              <article class="lni-gal-card ${item.isCurrent ? 'is-current-ver' : ''}" data-gal-item-key="${escapeHtml(item.key)}">
-                <div class="lni-gal-media" data-gal-preview-url="${escapeHtml(item.imageUrl)}" data-gal-preview-title="${escapeHtml(item.titleZh)}">
-                  <img class="lni-gal-thumb" src="${escapeHtml(item.imageUrl)}" alt="${escapeHtml(item.titleZh)}" loading="lazy" decoding="async" />
-                  <span class="lni-gal-corner-tl ${item.isDiskOrphan ? 'is-disk' : item.isCurrent ? 'is-cur' : ''}">${escapeHtml(item.versionBadge)}</span>
-                  <span class="lni-gal-corner-tr ${item.engine === 'v5' ? 'is-v5' : 'is-v45'}">${item.isDiskOrphan ? '磁盘' : item.engine === 'v5' ? 'V5' : 'V4.5'}</span>
+          <button type="button" class="lni-gal-jump-link" data-gal-jump="${g.mesId}">
+            <i class="fa-solid fa-location-arrow"></i>
+            <span>跳至该楼</span>
+          </button>
+        </div>
+        <div class="lni-gal-grid is-cols-${cols}">
+          ${g.items
+            .map((item) => {
+              const chatIdx = currentChatPlaylist.length;
+              currentChatPlaylist.push({
+                src: item.imageUrl,
+                fallbackSrc: '',
+                title: item.titleZh,
+                subtitle: `#${item.mesId} 楼 · ${item.versionBadge} · ${item.engine === 'v5' ? 'V5' : 'V4.5'}`,
+                filename: item.filename,
+                favKey: item.favKey,
+                rawAgyItem: null,
+              });
+              const isFav = favSet.has(item.favKey);
+              return `
+            <article class="lni-gal-card ${item.isCurrent ? 'is-current-ver' : ''}" data-gal-item-key="${escapeHtml(item.key)}">
+              <div class="lni-gal-media" data-gal-chat-idx="${chatIdx}" data-gal-preview-url="${escapeHtml(item.imageUrl)}" data-gal-preview-title="${escapeHtml(item.titleZh)}">
+                <img class="lni-gal-thumb" src="${escapeHtml(item.imageUrl)}" alt="${escapeHtml(item.titleZh)}" loading="lazy" decoding="async" />
+                <span class="lni-gal-corner-tl ${item.isDiskOrphan ? 'is-disk' : item.isCurrent ? 'is-cur' : ''}">${escapeHtml(item.versionBadge)}</span>
+                <span class="lni-gal-corner-tr ${item.engine === 'v5' ? 'is-v5' : 'is-v45'}">${item.isDiskOrphan ? '磁盘' : item.engine === 'v5' ? 'V5' : 'V4.5'}</span>
+                ${
+                  cols === 3
+                    ? `<button type="button" class="lni-gal-fav-float ${isFav ? 'is-fav' : ''}" data-gal-fav-key="${escapeHtml(item.favKey)}" aria-label="${isFav ? '取消收藏' : '加入收藏'}" title="${isFav ? '取消收藏' : '加入收藏'}">
+                         <i class="${isFav ? 'fa-solid' : 'fa-regular'} fa-heart"></i>
+                       </button>`
+                    : ''
+                }
+              </div>
+              <div class="lni-gal-foot">
+                <div class="lni-gal-card-title" title="${escapeHtml(item.titleZh)}">${escapeHtml(item.titleZh)}</div>
+                <div class="lni-gal-card-actions">
+                  <button type="button" class="lni-gal-act-btn is-fav-btn ${isFav ? 'is-fav' : ''}" data-gal-fav-key="${escapeHtml(item.favKey)}" title="${isFav ? '取消收藏' : '加入收藏'}" aria-label="${isFav ? '取消收藏' : '加入收藏'}">
+                    <i class="${isFav ? 'fa-solid' : 'fa-regular'} fa-heart"></i>
+                  </button>
+                  ${
+                    !item.isCurrent && !item.isDiskOrphan && item.shotId && Number.isInteger(item.historyIndex)
+                      ? `<button type="button" class="lni-gal-act-btn is-accent" data-gal-set-cur="${item.mesId}|${escapeHtml(item.shotId)}|${item.historyIndex}" title="设为当前图" aria-label="设为当前图"><i class="fa-solid fa-check"></i></button>`
+                      : ''
+                  }
+                  <button type="button" class="lni-gal-act-btn" data-gal-jump="${item.mesId}" title="跳至该楼" aria-label="跳至该楼"><i class="fa-solid fa-location-arrow"></i></button>
+                  <button type="button" class="lni-gal-act-btn" data-gal-download-url="${escapeHtml(item.imageUrl)}" data-gal-download-name="${escapeHtml(item.filename)}" title="保存原图" aria-label="保存原图"><i class="fa-solid fa-download"></i></button>
                 </div>
-                <div class="lni-gal-foot">
-                  <div class="lni-gal-card-title" title="${escapeHtml(item.titleZh)}">${escapeHtml(item.titleZh)}</div>
-                  <div class="lni-gal-card-actions">
-                    ${
-                      !item.isCurrent && !item.isDiskOrphan && item.shotId && Number.isInteger(item.historyIndex)
-                        ? `<button type="button" class="lni-gal-act-btn is-accent" data-gal-set-cur="${item.mesId}|${escapeHtml(item.shotId)}|${item.historyIndex}" title="设为当前图" aria-label="设为当前图"><i class="fa-solid fa-check"></i></button>`
-                        : ''
-                    }
-                    <button type="button" class="lni-gal-act-btn" data-gal-jump="${item.mesId}" title="跳至该楼" aria-label="跳至该楼"><i class="fa-solid fa-location-arrow"></i></button>
-                    <button type="button" class="lni-gal-act-btn" data-gal-download-url="${escapeHtml(item.imageUrl)}" data-gal-download-name="${escapeHtml(item.filename)}" title="保存原图" aria-label="保存原图"><i class="fa-solid fa-download"></i></button>
-                  </div>
-                </div>
-              </article>`
-              )
-              .join('')}
-          </div>
-        </section>`;
-      })
-      .join('')}
-  `;
+              </div>
+            </article>`;
+            })
+            .join('')}
+        </div>
+      </section>`;
+    })
+    .join('');
+
+  return `${noticeHtml}${html}`;
 }
 
 function renderAgyGalleryBody(filtered) {
+  const settings = getSettings();
+  const cols = settings.galleryColumns || 2;
+  const favSet = new Set(settings.galleryFavorites || []);
+
   if (agyVaultLoading) {
     return `
       <div class="lni-gal-state-box">
@@ -766,6 +954,34 @@ function renderAgyGalleryBody(filtered) {
   }
 
   if (filtered.length === 0) {
+    if (agyGroupFilter === 'favorites') {
+      const hasExtraFilter = Boolean(
+        agyEngineFilter !== 'all' ||
+          agyModelFilter !== 'all' ||
+          agyStyleFilterId ||
+          agySearchQuery.trim()
+      );
+      return `
+        <div class="lni-gal-empty">
+          <div class="lni-gal-empty-icon is-fav-empty"><i class="fa-regular fa-heart"></i></div>
+          <div class="lni-gal-empty-title">${hasExtraFilter ? '当前筛选下的收藏为空' : '个人收藏夹暂时为空'}</div>
+          <div class="lni-gal-empty-sub">点击任意画作上的红心按钮即可收入个人收藏，看图台内也支持单手一键收藏。</div>
+          <div class="lni-gal-empty-actions">
+            <button type="button" class="lni-btn lni-btn-primary lni-gal-state-btn" id="lni-gal-go-fetish">
+              <i class="fa-solid fa-fire"></i>
+              <span>浏览重口瑟图(366)</span>
+            </button>
+            ${
+              hasExtraFilter
+                ? `<button type="button" class="lni-btn lni-gal-state-btn" id="lni-gal-reset-filters">
+                     <span>重置筛选</span>
+                   </button>`
+                : ''
+            }
+          </div>
+        </div>
+      `;
+    }
     return `
       <div class="lni-gal-empty">
         <div class="lni-gal-empty-icon"><i class="fa-solid fa-filter"></i></div>
@@ -783,45 +999,217 @@ function renderAgyGalleryBody(filtered) {
   const remaining = Math.max(0, filtered.length - slice.length);
 
   return `
-    <div class="lni-gal-grid is-agy-grid">
+    <div class="lni-gal-grid is-agy-grid is-cols-${cols}" id="lni-gal-agy-grid">
       ${slice
-        .map((item) => {
-          const imgState = resolveGalleryCardImageState(item);
-          const tlLabel = formatAgyCardCornerTag(item);
-          return `
-          <article class="lni-gal-card" data-agy-id="${escapeHtml(item.id)}">
-            <div class="lni-gal-media" data-agy-media-id="${escapeHtml(item.id)}" ${!imgState.showPlaceholder ? `data-gal-preview-url="${escapeHtml(imgState.imgSrc)}" data-gal-preview-title="${escapeHtml(item.titleZh)}"` : ''}>
-              ${
-                imgState.showPlaceholder
-                  ? buildUnsyncedPlaceholderHtml(item)
-                  : `<img class="lni-gal-thumb" src="${escapeHtml(imgState.imgSrc)}" alt="${escapeHtml(item.titleZh)}" loading="lazy" decoding="async" data-agy-img-id="${escapeHtml(item.id)}" ${imgState.fallbackUrl ? `data-agy-fallback-url="${escapeHtml(imgState.fallbackUrl)}"` : ''} />
-                     <span class="lni-gal-corner-tl">${escapeHtml(tlLabel)}</span>
-                     <span class="lni-gal-corner-tr ${item.engine === 'v5' ? 'is-v5' : 'is-v45'}">${item.engine === 'v5' ? 'V5' : 'V4.5'}</span>`
-              }
-            </div>
-            <div class="lni-gal-foot">
-              <div class="lni-gal-card-title" title="${escapeHtml(item.titleZh)}">${escapeHtml(item.titleZh)}</div>
-              <div class="lni-gal-card-actions">
-                <button type="button" class="lni-gal-act-btn is-word" data-agy-prompt-id="${escapeHtml(item.id)}" title="查看与复制提示词" aria-label="查看提示词">词</button>
-                ${
-                  !imgState.showPlaceholder
-                    ? `<button type="button" class="lni-gal-act-btn" data-gal-download-url="${escapeHtml(imgState.imgSrc)}" data-gal-download-name="${escapeHtml(item.filename)}" title="保存原图" aria-label="保存原图"><i class="fa-solid fa-download"></i></button>`
-                    : ''
-                }
-              </div>
-            </div>
-          </article>`;
-        })
+        .map((item, idx) => renderSingleAgyCardHtml(item, idx, cols, favSet, settings))
         .join('')}
     </div>
     ${
       remaining > 0
-        ? `<div class="lni-gal-load-more-wrap">
+        ? `<div class="lni-gal-load-more-wrap" id="lni-gal-load-more-wrap">
              <button type="button" id="lni-gal-load-more" class="lni-btn lni-gal-load-more">加载更多（剩余 ${remaining} 张）</button>
            </div>`
         : `<div class="lni-gal-end-hint">已展示全部 ${filtered.length} 项匹配记录</div>`
     }
   `;
+}
+
+function disconnectInfiniteObserver() {
+  if (infiniteObserver) {
+    try {
+      infiniteObserver.disconnect();
+    } catch {
+      // Ignore disconnect errors.
+    }
+    infiniteObserver = null;
+  }
+}
+
+function loadMoreAgyCardsIncremental() {
+  if (!galleryOverlayEl || activeSource !== 'agy') return;
+  const bodyEl = galleryOverlayEl.querySelector('#lni-gallery-body');
+  const gridEl = bodyEl?.querySelector('#lni-gal-agy-grid');
+  if (!bodyEl || !gridEl) return;
+
+  const total = currentAgyRenderedList.length;
+  if (agyVisibleCount >= total) {
+    disconnectInfiniteObserver();
+    return;
+  }
+
+  const startIdx = agyVisibleCount;
+  const nextBatch = currentAgyRenderedList.slice(startIdx, startIdx + PAGE_SIZE);
+  if (nextBatch.length === 0) return;
+
+  const settings = getSettings();
+  const cols = settings.galleryColumns || 2;
+  const favSet = new Set(settings.galleryFavorites || []);
+
+  const prevChildCount = gridEl.children.length;
+  const htmlChunk = nextBatch
+    .map((item, offset) => renderSingleAgyCardHtml(item, startIdx + offset, cols, favSet, settings))
+    .join('');
+
+  if (typeof gridEl.insertAdjacentHTML === 'function') {
+    gridEl.insertAdjacentHTML('beforeend', htmlChunk);
+    for (let i = prevChildCount; i < gridEl.children.length; i += 1) {
+      bindGalleryCardEvents(gridEl.children[i]);
+    }
+    agyVisibleCount += nextBatch.length;
+    const remaining = Math.max(0, total - agyVisibleCount);
+    const wrap = bodyEl.querySelector('#lni-gal-load-more-wrap');
+    if (remaining > 0) {
+      const btn = wrap?.querySelector('#lni-gal-load-more');
+      if (btn) btn.textContent = `加载更多（剩余 ${remaining} 张）`;
+    } else {
+      disconnectInfiniteObserver();
+      if (wrap) {
+        wrap.outerHTML = `<div class="lni-gal-end-hint">已展示全部 ${total} 项匹配记录</div>`;
+      }
+    }
+  } else {
+    agyVisibleCount += nextBatch.length;
+    patchAgyResultsOnly({ resetScroll: false });
+  }
+}
+
+function attachInfiniteScrollObserver() {
+  disconnectInfiniteObserver();
+  if (typeof IntersectionObserver !== 'function' || !galleryOverlayEl || activeSource !== 'agy') return;
+  const bodyEl = galleryOverlayEl.querySelector('#lni-gallery-body');
+  const sentinel = bodyEl?.querySelector('#lni-gal-load-more');
+  if (!bodyEl || !sentinel) return;
+
+  infiniteObserver = new IntersectionObserver(
+    (entries) => {
+      if (entries.some((en) => en.isIntersecting)) {
+        loadMoreAgyCardsIncremental();
+      }
+    },
+    { root: bodyEl, rootMargin: '520px 0px' }
+  );
+  infiniteObserver.observe(sentinel);
+}
+
+function setStickyCollapsed(collapsed) {
+  stickyCollapsed = Boolean(collapsed);
+  const stickyBar = galleryOverlayEl?.querySelector('#lni-gallery-sticky-bar');
+  if (stickyBar) {
+    stickyBar.classList.toggle('is-collapsed', stickyCollapsed);
+  }
+  const toggleBtn = galleryOverlayEl?.querySelector('#lni-gal-filter-toggle');
+  if (toggleBtn) {
+    toggleBtn.classList.toggle('is-active', !stickyCollapsed);
+    toggleBtn.setAttribute('aria-expanded', stickyCollapsed ? 'false' : 'true');
+  }
+}
+
+function syncTopbarControlsUi() {
+  if (!galleryOverlayEl) return;
+  const settings = getSettings();
+  const cols = settings.galleryColumns || 2;
+
+  const colsBtn = galleryOverlayEl.querySelector('#lni-gal-cols-btn');
+  if (colsBtn) {
+    colsBtn.title = `当前 ${cols} 列，点击切换列数`;
+    const span = colsBtn.querySelector('span');
+    if (span) span.textContent = `${cols}列`;
+  }
+
+  const shuffleBtn = galleryOverlayEl.querySelector('#lni-gal-shuffle-btn');
+  if (shuffleBtn) {
+    const isAgy = activeSource === 'agy';
+    shuffleBtn.hidden = !isAgy;
+    shuffleBtn.classList.toggle('is-active', agyShuffleSeed > 0);
+    shuffleBtn.setAttribute('aria-pressed', agyShuffleSeed > 0 ? 'true' : 'false');
+    shuffleBtn.title = agyShuffleSeed > 0 ? '随机洗牌已开启，点击恢复默认顺序' : '随机洗牌浏览';
+  }
+
+  const filterCount = getActiveFilterCount();
+  const filterDot = galleryOverlayEl.querySelector('#lni-gal-filter-dot');
+  if (filterDot) {
+    filterDot.hidden = filterCount === 0;
+    filterDot.textContent = filterCount > 0 ? String(filterCount) : '';
+  }
+
+  const toggleBtn = galleryOverlayEl.querySelector('#lni-gal-filter-toggle');
+  if (toggleBtn) {
+    toggleBtn.classList.toggle('is-active', !stickyCollapsed);
+    toggleBtn.setAttribute('aria-expanded', stickyCollapsed ? 'false' : 'true');
+  }
+}
+
+export function syncFavoriteStateInGalleryDom(favKey, isFav) {
+  if (!galleryOverlayEl || !favKey) return;
+  galleryOverlayEl.querySelectorAll('[data-gal-fav-key]').forEach((btn) => {
+    if (btn.getAttribute('data-gal-fav-key') !== favKey) return;
+    btn.classList.toggle('is-fav', isFav);
+    btn.title = isFav ? '取消收藏' : '加入收藏';
+    btn.setAttribute('aria-label', isFav ? '取消收藏' : '加入收藏');
+    const icon = btn.querySelector('i');
+    if (icon) {
+      icon.className = isFav ? 'fa-solid fa-heart' : 'fa-regular fa-heart';
+    }
+  });
+
+  const favPill = galleryOverlayEl.querySelector('[data-gal-agy-group="favorites"]');
+  if (favPill) {
+    const count = getAgyFavoritesCount();
+    favPill.textContent = count > 0 ? `♥ 收藏(${count})` : '♥ 收藏';
+  }
+}
+
+function openAgyViewerAtIndex(startIndex) {
+  if (currentAgyRenderedList.length === 0) return;
+  const playlistItems = currentAgyRenderedList.map((it) => {
+    const st = resolveGalleryCardImageState(it);
+    return {
+      src: st.imgSrc || resolveAgyTrialImageUrl(it),
+      fallbackSrc: st.fallbackUrl || resolveAgyTrialRemoteUrl(it),
+      title: it.titleZh || it.filename || '插图预览',
+      subtitle: buildViewerSubtitleForAgyItem(it),
+      filename: it.filename || '',
+      favKey: it.id,
+      styleId: it.styleId || '',
+      rawAgyItem: it,
+    };
+  });
+
+  openFloatingViewer({
+    items: playlistItems,
+    startIndex,
+    isFavorited: (it) => isGalleryFavorited(it.favKey),
+    onToggleFav: (it) => {
+      const res = toggleGalleryFavorite(it.favKey);
+      syncFavoriteStateInGalleryDom(it.favKey, res.favorited);
+      return res;
+    },
+    onInspectPrompt: (it) => {
+      if (it?.rawAgyItem) openPromptInspector(it.rawAgyItem);
+    },
+    onDownload: (it, activeUrl) => {
+      triggerDownload(activeUrl || it.src || it.fallbackSrc, it.filename);
+    },
+    onToast: (msg, type, dur) => callbacks.onToast?.(msg, type, dur),
+  });
+}
+
+function openChatViewerAtIndex(startIndex) {
+  if (currentChatPlaylist.length === 0) return;
+  openFloatingViewer({
+    items: currentChatPlaylist,
+    startIndex,
+    isFavorited: (it) => isGalleryFavorited(it.favKey),
+    onToggleFav: (it) => {
+      const res = toggleGalleryFavorite(it.favKey);
+      syncFavoriteStateInGalleryDom(it.favKey, res.favorited);
+      return res;
+    },
+    onDownload: (it, activeUrl) => {
+      triggerDownload(activeUrl || it.src, it.filename);
+    },
+    onToast: (msg, type, dur) => callbacks.onToast?.(msg, type, dur),
+  });
 }
 
 function scrollToChatFloor(mesId, { smooth = false } = {}) {
@@ -935,6 +1323,37 @@ export function openPromptInspector(item) {
   promptOverlayEl.hidden = false;
 }
 
+function handleBodyScroll() {
+  if (!galleryOverlayEl || galleryOverlayEl.hidden) return;
+  const bodyEl = galleryOverlayEl.querySelector('#lni-gallery-body');
+  if (!bodyEl) return;
+  const searchInput = galleryOverlayEl.querySelector('#lni-gal-search-input');
+  if (searchInput && typeof document !== 'undefined' && document.activeElement === searchInput) {
+    lastBodyScrollTop = bodyEl.scrollTop;
+    return;
+  }
+
+  const curTop = bodyEl.scrollTop;
+  const delta = curTop - lastBodyScrollTop;
+
+  if (curTop <= 16) {
+    if (!stickyManualCollapsed && stickyCollapsed) {
+      setStickyCollapsed(false);
+    }
+  } else if (curTop > 56 && delta > 26) {
+    if (!stickyCollapsed) {
+      setStickyCollapsed(true);
+    }
+  } else if (delta < -22) {
+    stickyManualCollapsed = false;
+    if (stickyCollapsed) {
+      setStickyCollapsed(false);
+    }
+  }
+
+  lastBodyScrollTop = curTop;
+}
+
 function ensureGalleryShell() {
   if (galleryOverlayEl && document.body.contains(galleryOverlayEl)) return galleryOverlayEl;
 
@@ -944,26 +1363,29 @@ function ensureGalleryShell() {
   galleryOverlayEl.hidden = true;
   galleryOverlayEl.innerHTML = `
     <div class="lni-bottom-sheet lni-gallery-sheet">
-      <div class="lni-sheet-handle"></div>
-      <div class="lni-sheet-header">
-        <div class="lni-sheet-title-wrap">
-          <div class="lni-sheet-title">
-            <i class="fa-solid fa-images"></i>
-            <span>生图图库</span>
-          </div>
-          <div class="lni-sheet-sub" id="lni-gallery-sub-text">加载中</div>
+      <div class="lni-sheet-handle lni-gal-desktop-handle"></div>
+      <div class="lni-gal-topbar">
+        <div class="lni-gal-seg-switch" role="tablist" aria-label="图库来源切换">
+          <button type="button" class="lni-gal-source-btn" data-gal-source="chat">本局</button>
+          <button type="button" class="lni-gal-source-btn" data-gal-source="agy">画集</button>
         </div>
-        <div class="lni-header-right">
-          <button type="button" id="lni-gallery-to-settings" class="lni-header-pill-btn" aria-label="切换到设置工作台">
-            <i class="fa-solid fa-sliders"></i>
-            <span>设置</span>
+        <div class="lni-gal-topbar-actions">
+          <button type="button" id="lni-gal-cols-btn" class="lni-gal-top-btn is-cols-btn" aria-label="切换画廊列数" title="切换画廊列数">
+            <i class="fa-solid fa-table-cells-large"></i>
+            <span>2列</span>
           </button>
-          <button type="button" id="lni-gallery-close" class="lni-icon-close" aria-label="关闭图库">✕</button>
+          <button type="button" id="lni-gal-shuffle-btn" class="lni-gal-top-btn" aria-label="随机洗牌浏览" title="随机洗牌浏览">
+            <i class="fa-solid fa-shuffle"></i>
+          </button>
+          <button type="button" id="lni-gal-filter-toggle" class="lni-gal-top-btn is-filter-btn" aria-label="展开或收起筛选栏" title="展开或收起筛选栏">
+            <i class="fa-solid fa-sliders"></i>
+            <span class="lni-gal-filter-dot" id="lni-gal-filter-dot" hidden></span>
+          </button>
+          <button type="button" id="lni-gallery-to-settings" class="lni-gal-top-btn" aria-label="切换到设置工作台" title="打开工作台设置">
+            <i class="fa-solid fa-gear"></i>
+          </button>
+          <button type="button" id="lni-gallery-close" class="lni-gal-top-btn is-close-btn" aria-label="关闭图库" title="关闭图库">✕</button>
         </div>
-      </div>
-      <div class="lni-gal-source-bar">
-        <button type="button" class="lni-gal-source-btn" data-gal-source="chat">本局聊天</button>
-        <button type="button" class="lni-gal-source-btn" data-gal-source="agy">全量画集</button>
       </div>
       <div class="lni-gal-sticky-bar" id="lni-gallery-sticky-bar"></div>
       <div class="lni-gallery-body" id="lni-gallery-body"></div>
@@ -980,11 +1402,50 @@ function ensureGalleryShell() {
     callbacks.onOpenWorkbench?.();
   });
 
+  galleryOverlayEl.querySelector('#lni-gal-cols-btn')?.addEventListener('click', () => {
+    const cur = getSettings().galleryColumns || 2;
+    const next = cur === 2 ? 1 : cur === 1 ? 3 : 2;
+    updateSettings({ galleryColumns: next });
+    syncTopbarControlsUi();
+    if (activeSource === 'agy') {
+      patchAgyResultsOnly({ resetScroll: false });
+    } else {
+      renderGallery({ resetScroll: false });
+    }
+    const label = next === 1 ? '1列大图直刷' : next === 3 ? '3列速览墙' : '2列画册';
+    callbacks.onToast?.(`已切换为 ${label}`, 'info', 1400);
+  });
+
+  galleryOverlayEl.querySelector('#lni-gal-shuffle-btn')?.addEventListener('click', () => {
+    if (agyShuffleSeed > 0) {
+      agyShuffleSeed = 0;
+      callbacks.onToast?.('已恢复默认排序', 'info', 1400);
+    } else {
+      agyShuffleSeed = makeFreshShuffleSeed();
+      callbacks.onToast?.('已开启随机洗牌浏览', 'info', 1400);
+    }
+    agyVisibleCount = PAGE_SIZE;
+    syncTopbarControlsUi();
+    patchAgyResultsOnly({ resetScroll: true });
+  });
+
+  galleryOverlayEl.querySelector('#lni-gal-filter-toggle')?.addEventListener('click', () => {
+    if (stickyCollapsed) {
+      stickyManualCollapsed = false;
+      setStickyCollapsed(false);
+    } else {
+      stickyManualCollapsed = true;
+      setStickyCollapsed(true);
+    }
+  });
+
   galleryOverlayEl.querySelectorAll('[data-gal-source]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const next = btn.getAttribute('data-gal-source');
       if (next === activeSource) return;
       activeSource = next === 'agy' ? 'agy' : 'chat';
+      stickyManualCollapsed = false;
+      setStickyCollapsed(false);
       if (activeSource === 'agy') {
         agyVisibleCount = PAGE_SIZE;
         void ensureAgyVaultLoaded();
@@ -992,6 +1453,10 @@ function ensureGalleryShell() {
       }
       renderGallery({ resetScroll: true });
     });
+  });
+
+  galleryOverlayEl.querySelector('#lni-gallery-body')?.addEventListener('scroll', handleBodyScroll, {
+    passive: true,
   });
 
   document.body.appendChild(galleryOverlayEl);
@@ -1010,6 +1475,7 @@ function bindAgySearchBarEvents(stickyBar) {
     if (agySearchDebounceTimer) clearTimeout(agySearchDebounceTimer);
     agySearchDebounceTimer = setTimeout(() => {
       agySearchDebounceTimer = null;
+      syncTopbarControlsUi();
       patchAgyResultsOnly({ resetScroll: true });
     }, SEARCH_DEBOUNCE_MS);
   });
@@ -1026,6 +1492,7 @@ function bindAgySearchBarEvents(stickyBar) {
       searchInput.focus?.();
     }
     clearBtn.hidden = true;
+    syncTopbarControlsUi();
     patchAgyResultsOnly({ resetScroll: true });
   });
 }
@@ -1048,6 +1515,7 @@ function bindAgyPillsEvents(pillsHost) {
       agyGroupFilter = nextGroup;
       if (nextGroup !== 'fetish_366') agyThemeFilter = 'all';
       if (!FLOOR_ENABLED_SUITES.has(nextGroup)) agyFloorFilter = 'all';
+      if (agyShuffleSeed > 0) agyShuffleSeed = makeFreshShuffleSeed();
       agyVisibleCount = PAGE_SIZE;
       patchAgyStickySubregionsAndResults({ resetScroll: true });
     });
@@ -1056,6 +1524,7 @@ function bindAgyPillsEvents(pillsHost) {
   pillsHost.querySelectorAll('[data-gal-agy-engine]').forEach((btn) => {
     btn.addEventListener('click', () => {
       agyEngineFilter = btn.getAttribute('data-gal-agy-engine') || 'all';
+      if (agyShuffleSeed > 0) agyShuffleSeed = makeFreshShuffleSeed();
       agyVisibleCount = PAGE_SIZE;
       patchAgyStickySubregionsAndResults({ resetScroll: true });
     });
@@ -1064,6 +1533,7 @@ function bindAgyPillsEvents(pillsHost) {
   pillsHost.querySelectorAll('[data-gal-agy-model]').forEach((btn) => {
     btn.addEventListener('click', () => {
       agyModelFilter = btn.getAttribute('data-gal-agy-model') || 'all';
+      if (agyShuffleSeed > 0) agyShuffleSeed = makeFreshShuffleSeed();
       agyVisibleCount = PAGE_SIZE;
       patchAgyStickySubregionsAndResults({ resetScroll: true });
     });
@@ -1072,6 +1542,7 @@ function bindAgyPillsEvents(pillsHost) {
   pillsHost.querySelectorAll('[data-gal-agy-theme]').forEach((btn) => {
     btn.addEventListener('click', () => {
       agyThemeFilter = btn.getAttribute('data-gal-agy-theme') || 'all';
+      if (agyShuffleSeed > 0) agyShuffleSeed = makeFreshShuffleSeed();
       agyVisibleCount = PAGE_SIZE;
       patchAgyStickySubregionsAndResults({ resetScroll: true });
     });
@@ -1081,6 +1552,7 @@ function bindAgyPillsEvents(pillsHost) {
     btn.addEventListener('click', () => {
       const val = btn.getAttribute('data-gal-agy-floor') || 'all';
       agyFloorFilter = val === 'all' ? 'all' : Number(val);
+      if (agyShuffleSeed > 0) agyShuffleSeed = makeFreshShuffleSeed();
       agyVisibleCount = PAGE_SIZE;
       patchAgyStickySubregionsAndResults({ resetScroll: true });
     });
@@ -1110,19 +1582,46 @@ function bindChatStickyEvents(stickyBar) {
   });
 }
 
-function bindGalleryBodyEvents(bodyEl) {
-  if (!bodyEl) return;
+function bindGalleryCardEvents(rootEl) {
+  if (!rootEl) return;
 
-  bodyEl.querySelectorAll('[data-gal-preview-url]').forEach((el) => {
+  rootEl.querySelectorAll('[data-gal-preview-idx]').forEach((el) => {
     el.addEventListener('click', (e) => {
       if (e.target.closest?.('button')) return;
-      const url = el.getAttribute('data-gal-preview-url');
-      const title = el.getAttribute('data-gal-preview-title') || '插图预览';
-      if (url) openFloatingViewer(url, title);
+      const idx = Number(el.getAttribute('data-gal-preview-idx'));
+      if (Number.isInteger(idx)) openAgyViewerAtIndex(idx);
     });
   });
 
-  bodyEl.querySelectorAll('[data-gal-jump]').forEach((btn) => {
+  rootEl.querySelectorAll('[data-gal-chat-idx]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      if (e.target.closest?.('button')) return;
+      const idx = Number(el.getAttribute('data-gal-chat-idx'));
+      if (Number.isInteger(idx)) openChatViewerAtIndex(idx);
+    });
+  });
+
+  rootEl.querySelectorAll('[data-gal-fav-key]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const favKey = btn.getAttribute('data-gal-fav-key');
+      if (!favKey) return;
+      const res = toggleGalleryFavorite(favKey);
+      syncFavoriteStateInGalleryDom(favKey, res.favorited);
+    });
+  });
+
+  rootEl.querySelectorAll('[data-agy-apply-style]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const sid = btn.getAttribute('data-agy-apply-style');
+      if (sid) applyStyleFromInspector(sid);
+    });
+  });
+
+  rootEl.querySelectorAll('[data-gal-jump]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -1133,7 +1632,7 @@ function bindGalleryBodyEvents(bodyEl) {
     });
   });
 
-  bodyEl.querySelectorAll('[data-gal-download-url]').forEach((btn) => {
+  rootEl.querySelectorAll('[data-gal-download-url]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -1144,7 +1643,7 @@ function bindGalleryBodyEvents(bodyEl) {
     });
   });
 
-  bodyEl.querySelectorAll('[data-gal-set-cur]').forEach((btn) => {
+  rootEl.querySelectorAll('[data-gal-set-cur]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -1157,7 +1656,7 @@ function bindGalleryBodyEvents(bodyEl) {
     });
   });
 
-  bodyEl.querySelectorAll('[data-agy-prompt-id]').forEach((btn) => {
+  rootEl.querySelectorAll('[data-agy-prompt-id]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -1167,7 +1666,7 @@ function bindGalleryBodyEvents(bodyEl) {
     });
   });
 
-  bodyEl.querySelectorAll('img[data-agy-img-id]').forEach((img) => {
+  rootEl.querySelectorAll('img[data-agy-img-id]').forEach((img) => {
     img.addEventListener('error', () => {
       const id = img.getAttribute('data-agy-img-id');
       const found = getLoadedAgyTrialsCatalog().find((it) => it.id === id);
@@ -1186,6 +1685,7 @@ function bindGalleryBodyEvents(bodyEl) {
         return;
       }
 
+      media.removeAttribute('data-gal-preview-idx');
       media.removeAttribute('data-gal-preview-url');
       media.removeAttribute('data-gal-preview-title');
       media.innerHTML = buildUnsyncedPlaceholderHtml(found);
@@ -1193,15 +1693,32 @@ function bindGalleryBodyEvents(bodyEl) {
       card?.querySelector('[data-gal-download-url]')?.remove();
     });
   });
+}
+
+function bindGalleryBodyEvents(bodyEl) {
+  if (!bodyEl) return;
+  bindGalleryCardEvents(bodyEl);
 
   bodyEl.querySelector('#lni-gal-load-more')?.addEventListener('click', () => {
-    agyVisibleCount += PAGE_SIZE;
-    patchAgyResultsOnly({ resetScroll: false });
+    loadMoreAgyCardsIncremental();
   });
 
   bodyEl.querySelector('#lni-gal-vault-retry')?.addEventListener('click', () => {
     agyVaultError = '';
     void ensureAgyVaultLoaded();
+  });
+
+  bodyEl.querySelector('#lni-gal-go-fetish')?.addEventListener('click', () => {
+    agyGroupFilter = 'fetish_366';
+    agyEngineFilter = 'all';
+    agyModelFilter = 'all';
+    agyThemeFilter = 'all';
+    agyFloorFilter = 'all';
+    agyStyleFilterId = '';
+    agyStyleFilterLabel = '';
+    agySearchQuery = '';
+    agyVisibleCount = PAGE_SIZE;
+    patchAgyStickySubregionsAndResults({ resetScroll: true });
   });
 
   bodyEl.querySelector('#lni-gal-reset-filters')?.addEventListener('click', () => {
@@ -1235,7 +1752,8 @@ function updateAgySubHeader(filteredCount) {
   }
   const totalCount = getLoadedAgyTrialsCatalog().length || AGY_TRIALS_TOTAL_COUNT;
   const syncedHint = agySyncProbeOk ? ` · 本地 ${syncedAgyFileSet.size} 张` : '';
-  subEl.textContent = `全量画集 · 匹配 ${filteredCount} / ${totalCount} 张${syncedHint}`;
+  const shuffleHint = agyShuffleSeed > 0 ? ' · 随机排序' : '';
+  subEl.textContent = `全量画集 · 匹配 ${filteredCount} / ${totalCount} 张${syncedHint}${shuffleHint}`;
 }
 
 function patchAgyResultsOnly({ resetScroll = false } = {}) {
@@ -1243,11 +1761,16 @@ function patchAgyResultsOnly({ resetScroll = false } = {}) {
   const bodyEl = galleryOverlayEl.querySelector('#lni-gallery-body');
   if (!bodyEl) return;
   const prevScrollTop = bodyEl.scrollTop;
-  const filtered = isAgyTrialsVaultLoaded() ? filterAgyCatalog() : [];
+  const filtered = isAgyTrialsVaultLoaded()
+    ? filterAgyCatalog({ shuffleSeed: agyShuffleSeed })
+    : [];
+  currentAgyRenderedList = filtered;
   updateAgySubHeader(filtered.length);
   bodyEl.innerHTML = renderAgyGalleryBody(filtered);
   bindGalleryBodyEvents(bodyEl);
+  attachInfiniteScrollObserver();
   bodyEl.scrollTop = resetScroll ? 0 : prevScrollTop;
+  if (resetScroll) lastBodyScrollTop = 0;
 }
 
 function patchAgyStickySubregionsAndResults({ resetScroll = false } = {}) {
@@ -1280,6 +1803,7 @@ function patchAgyStickySubregionsAndResults({ resetScroll = false } = {}) {
     if (clearBtn) clearBtn.hidden = !agySearchQuery;
   }
 
+  syncTopbarControlsUi();
   patchAgyResultsOnly({ resetScroll });
 }
 
@@ -1292,7 +1816,6 @@ function renderGallery({ resetScroll = false, scrollTargetMesId = null } = {}) {
     btn.classList.toggle('is-active', btn.getAttribute('data-gal-source') === activeSource);
   });
 
-  const subEl = galleryOverlayEl.querySelector('#lni-gallery-sub-text');
   const stickyBar = galleryOverlayEl.querySelector('#lni-gallery-sticky-bar');
   const bodyEl = galleryOverlayEl.querySelector('#lni-gallery-body');
   if (!stickyBar || !bodyEl) return;
@@ -1300,22 +1823,20 @@ function renderGallery({ resetScroll = false, scrollTargetMesId = null } = {}) {
   const prevScrollTop = bodyEl.scrollTop;
 
   if (activeSource === 'chat') {
+    disconnectInfiniteObserver();
     const groups = collectChatGalleryGroups(ctx, settings, chatDiskFiles);
-    const totalImages = groups.reduce((acc, g) => acc + g.items.length, 0);
-    if (subEl) {
-      subEl.textContent =
-        groups.length > 0 ? `本局 ${totalImages} 张 · ${groups.length} 个楼层` : '本局暂无生图';
-    }
     stickyBar.innerHTML = renderChatStickyBar(groups);
     renderedStickyMode = 'chat';
     bindChatStickyEvents(stickyBar);
     bodyEl.innerHTML = renderChatGalleryBody(groups);
     bindGalleryBodyEvents(bodyEl);
+    syncTopbarControlsUi();
 
     if (scrollTargetMesId !== null && scrollTargetMesId !== undefined && chatFloorFilter === 'all') {
       scrollToChatFloor(scrollTargetMesId, { smooth: false });
     } else {
       bodyEl.scrollTop = resetScroll ? 0 : prevScrollTop;
+      if (resetScroll) lastBodyScrollTop = 0;
     }
   } else {
     patchAgyStickySubregionsAndResults({ resetScroll });
@@ -1420,6 +1941,10 @@ export function openGalleryDrawer({
     }
   }
 
+  stickyManualCollapsed = false;
+  setStickyCollapsed(false);
+  lastBodyScrollTop = 0;
+
   const ctx = getContextSafe();
   const curFolder = sanitizeFolderName(getCurrentCharacterName(ctx));
   if (chatDiskCacheFolder !== curFolder) {
@@ -1447,6 +1972,7 @@ export function closeGalleryDrawer() {
     clearTimeout(agySearchDebounceTimer);
     agySearchDebounceTimer = null;
   }
+  disconnectInfiniteObserver();
   if (galleryOverlayEl) {
     galleryOverlayEl.hidden = true;
   }

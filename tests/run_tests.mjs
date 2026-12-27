@@ -12,8 +12,10 @@ import {
   findStyleById,
   getSettings,
   hydrateSettings,
+  isGalleryFavorited,
   resolveStylePreviewUrl,
   saveSettings,
+  toggleGalleryFavorite,
 } from '../src/config.js';
 import {
   buildDirectorMessages,
@@ -71,8 +73,21 @@ import {
   renderAgyPillsHtml,
   resetGalleryStateForTest,
   resolveGalleryCardImageState,
+  shuffleWithSeed,
+  syncFavoriteStateInGalleryDom,
 } from '../src/gallery_drawer.js';
 import {
+  closeFloatingViewer,
+  getFloatingViewerStateForTest,
+  openFloatingViewer,
+  stepFloatingViewerForTest,
+  toggleFloatingViewerHudForTest,
+  toggleFloatingViewerSlideshowForTest,
+  triggerFloatingViewerFavForTest,
+  triggerFloatingViewerPromptForTest,
+} from '../src/floating_viewer.js';
+import {
+  buildFloorViewerPlaylist,
   initFloorRenderer,
   syncFloorButton,
 } from '../src/floor_renderer.js';
@@ -86,6 +101,8 @@ import {
   openWorkbenchDrawer,
   renderWorkbenchContent,
   resetExternalVaultCacheForTest,
+  showToast,
+  syncWorkbenchFullscreenState,
 } from '../src/ui_drawer.js';
 import {
   extractFirstPngFromZipOrRaw,
@@ -395,12 +412,12 @@ async function runAllTests() {
   const sseOut = parseSsePayload(mockSse);
   assert.deepEqual(JSON.parse(sseOut), { shots: [{ shotIndex: 1, scenePrompt: '1girl' }] });
 
-  console.log('[8/17] v1.5.0 manifest branding, settings defaults & hydrateSettings boundary fallback...');
+  console.log('[8/18] v1.6.0 manifest branding, settings defaults & hydrateSettings boundary fallback...');
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'manifest.json'), 'utf8'));
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   assert.equal(manifest.display_name, '🎨 CN的文生图插件');
-  assert.equal(manifest.version, '1.5.0');
-  assert.equal(pkg.version, '1.5.0');
+  assert.equal(manifest.version, '1.6.0');
+  assert.equal(pkg.version, '1.6.0');
 
   assert.equal(DEFAULT_SETTINGS.cardGlassStyle, 'frost_a');
   assert.equal(DEFAULT_SETTINGS.showCardEngineToggle, false);
@@ -525,7 +542,9 @@ async function runAllTests() {
         this.children = [];
         if (this._innerHTML.includes('lni-bottom-sheet')) {
           const sheet = new MockElement('div');
-          sheet.className = 'lni-bottom-sheet';
+          sheet.className = this._innerHTML.includes('lni-gallery-sheet')
+            ? 'lni-bottom-sheet lni-gallery-sheet'
+            : 'lni-bottom-sheet';
           if (this._innerHTML.includes('lni-sheet-header')) {
             const sub = new MockElement('div');
             sub.id = 'lni-sheet-sub-text';
@@ -536,6 +555,9 @@ async function runAllTests() {
             quotaPill.id = 'lni-header-quota-pill';
             const qSpan = new MockElement('span');
             quotaPill.appendChild(qSpan);
+            const fsBtn = new MockElement('button');
+            fsBtn.id = 'lni-sheet-fullscreen-btn';
+            fsBtn.className = 'lni-icon-btn';
             const closeBtn = new MockElement('button');
             closeBtn.id = 'lni-sheet-close';
             const tabs = new MockElement('div');
@@ -551,9 +573,48 @@ async function runAllTests() {
             sheet.appendChild(sub);
             sheet.appendChild(galleryBtn);
             sheet.appendChild(quotaPill);
+            sheet.appendChild(fsBtn);
             sheet.appendChild(closeBtn);
             sheet.appendChild(tabs);
             sheet.appendChild(body);
+          } else if (this._innerHTML.includes('lni-gal-topbar')) {
+            const segChat = new MockElement('button');
+            segChat.className = 'lni-gal-source-btn';
+            segChat.setAttribute('data-gal-source', 'chat');
+            segChat.textContent = '本局';
+            const segAgy = new MockElement('button');
+            segAgy.className = 'lni-gal-source-btn';
+            segAgy.setAttribute('data-gal-source', 'agy');
+            segAgy.textContent = '画集';
+            const colsBtn = new MockElement('button');
+            colsBtn.id = 'lni-gal-cols-btn';
+            colsBtn.appendChild(new MockElement('span'));
+            const shuffleBtn = new MockElement('button');
+            shuffleBtn.id = 'lni-gal-shuffle-btn';
+            const filterToggle = new MockElement('button');
+            filterToggle.id = 'lni-gal-filter-toggle';
+            const filterDot = new MockElement('span');
+            filterDot.id = 'lni-gal-filter-dot';
+            filterToggle.appendChild(filterDot);
+            const toSettingsBtn = new MockElement('button');
+            toSettingsBtn.id = 'lni-gallery-to-settings';
+            const closeBtn = new MockElement('button');
+            closeBtn.id = 'lni-gallery-close';
+            const stickyBar = new MockElement('div');
+            stickyBar.id = 'lni-gallery-sticky-bar';
+            stickyBar.className = 'lni-gal-sticky-bar';
+            const galBody = new MockElement('div');
+            galBody.id = 'lni-gallery-body';
+            galBody.className = 'lni-gallery-body';
+            sheet.appendChild(segChat);
+            sheet.appendChild(segAgy);
+            sheet.appendChild(colsBtn);
+            sheet.appendChild(shuffleBtn);
+            sheet.appendChild(filterToggle);
+            sheet.appendChild(toSettingsBtn);
+            sheet.appendChild(closeBtn);
+            sheet.appendChild(stickyBar);
+            sheet.appendChild(galBody);
           }
           this.appendChild(sheet);
         }
@@ -660,7 +721,18 @@ async function runAllTests() {
         if (attrEq) return this.getAttribute(attrEq[1]) === attrEq[2];
         const attrHas = s.match(/^\[([a-zA-Z0-9_-]+)\]$/);
         if (attrHas) return this.hasAttribute(attrHas[1]);
-        return false;
+        return this.tagName.toLowerCase() === s.toLowerCase();
+      }
+      closest(selector) {
+        const groups = String(selector).split(',').map((s) => s.trim()).filter(Boolean);
+        let node = this;
+        while (node) {
+          for (const g of groups) {
+            if (node.matchesSimple(g)) return node;
+          }
+          node = node.parentNode;
+        }
+        return null;
       }
       querySelectorAll(selector) {
         const groups = String(selector).split(',').map((s) => s.trim()).filter(Boolean);
@@ -1932,6 +2004,241 @@ async function runAllTests() {
     assert.equal(stylesHtmlV15.includes('类脑精选 · V4.5'), false, 'Rendered style card must not duplicate V4.5 in mini badge');
     assert.equal(stylesHtmlV15.includes('<span class="lni-mini-badge">类脑精选</span>'), true);
 
+    console.log('[18/18] v1.6.0 fullscreen workbench, 1/2/3 cols, favorites, seeded shuffle, carousel viewer & zero-exclamation...');
+    // 1) workbenchFullscreen, galleryColumns, galleryFavorites defaults & hydrateSettings validation
+    assert.equal(DEFAULT_SETTINGS.workbenchFullscreen, false);
+    assert.equal(DEFAULT_SETTINGS.galleryColumns, 2);
+    assert.deepEqual(DEFAULT_SETTINGS.galleryFavorites, []);
+
+    const bigFavInput = Array.from({ length: 2050 }, (_, i) => `fav_${i}`);
+    bigFavInput.push('fav_0', '', '   ', 123, null);
+    const hydratedV16 = hydrateSettings({
+      workbenchFullscreen: 1,
+      galleryColumns: 99,
+      galleryFavorites: bigFavInput,
+    });
+    assert.equal(hydratedV16.workbenchFullscreen, true);
+    assert.equal(hydratedV16.galleryColumns, 3, 'galleryColumns must clamp upper bound to 3');
+    assert.equal(hydratedV16.galleryFavorites.length, 2000, 'galleryFavorites must cap at 2000 unique non-empty strings');
+    assert.equal(hydratedV16.galleryFavorites[0], 'fav_0');
+    assert.equal(hydrateSettings({ galleryColumns: 0 }).galleryColumns, 1, 'galleryColumns must clamp lower bound to 1');
+    assert.equal(hydrateSettings({ galleryColumns: 'bad', galleryFavorites: 'bad' }).galleryColumns, 2);
+    assert.deepEqual(hydrateSettings({ galleryFavorites: 'bad' }).galleryFavorites, []);
+
+    // Workbench fullscreen button click toggles class & persists setting
+    saveSettings({ ...DEFAULT_SETTINGS, workbenchFullscreen: false });
+    openWorkbenchDrawer('control');
+    const wbSheet = sheetOverlay.querySelector('.lni-bottom-sheet');
+    const wbFsBtn = sheetOverlay.querySelector('#lni-sheet-fullscreen-btn');
+    assert.ok(wbFsBtn, 'Workbench fullscreen toggle button must exist');
+    assert.equal(wbSheet.classList.contains('is-fullscreen'), false);
+    wbFsBtn.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+    assert.equal(getSettings().workbenchFullscreen, true);
+    assert.equal(wbSheet.classList.contains('is-fullscreen'), true);
+    wbFsBtn.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+    assert.equal(getSettings().workbenchFullscreen, false);
+    assert.equal(wbSheet.classList.contains('is-fullscreen'), false);
+    syncWorkbenchFullscreenState(getSettings());
+
+    // 2) Gallery 1/2/3 cols rendering class, favorites add/remove & group='favorites', seeded shuffle & compact topbar
+    resetGalleryStateForTest();
+    saveSettings({ ...DEFAULT_SETTINGS, galleryColumns: 2, galleryFavorites: [] });
+    const allVaultItems = getLoadedAgyTrialsCatalog();
+    assert.equal(allVaultItems.length, 1672);
+    const favItemA = allVaultItems[0];
+    const favItemB = allVaultItems[1];
+    assert.equal(isGalleryFavorited(favItemA.id), false);
+    const favAddRes = toggleGalleryFavorite(favItemA.id);
+    assert.equal(favAddRes.favorited, true);
+    assert.equal(isGalleryFavorited(favItemA.id), true);
+    toggleGalleryFavorite(favItemB.id);
+    const favFiltered = filterAgyCatalog({ group: 'favorites' });
+    assert.equal(favFiltered.length, 2);
+    assert.equal(favFiltered.some((x) => x.id === favItemA.id), true);
+    assert.equal(favFiltered.some((x) => x.id === favItemB.id), true);
+    const favRemRes = toggleGalleryFavorite(favItemA.id);
+    assert.equal(favRemRes.favorited, false);
+    assert.equal(filterAgyCatalog({ group: 'favorites' }).length, 1);
+
+    // Deterministic seeded shuffle: identical seed yields identical order, zero dupes, exact set preservation
+    const sample100 = allVaultItems.slice(0, 100);
+    const shufA = shuffleWithSeed(sample100, 20261228);
+    const shufB = shuffleWithSeed(sample100, 20261228);
+    const shufC = shuffleWithSeed(sample100, 999999);
+    assert.equal(shufA.length, 100);
+    assert.deepEqual(
+      shufA.map((x) => x.id),
+      shufB.map((x) => x.id),
+      'Same shuffle seed must yield deterministic identical order'
+    );
+    assert.notDeepEqual(
+      shufA.map((x) => x.id),
+      sample100.map((x) => x.id),
+      'Shuffle must actually reorder items'
+    );
+    assert.notDeepEqual(
+      shufA.map((x) => x.id),
+      shufC.map((x) => x.id),
+      'Different seeds must yield distinct orders'
+    );
+    assert.equal(new Set(shufA.map((x) => x.id)).size, 100, 'Shuffle must never duplicate or drop entries');
+
+    // Open gallery in agy mode, check compact topbar & 2 -> 1 -> 3 -> 2 column toggle classes
+    openGalleryDrawer({ source: 'agy' });
+    const galOverlay = mockDoc.getElementById('lni-gallery-overlay');
+    const galBody = galOverlay.querySelector('#lni-gallery-body');
+    const galColsBtn = galOverlay.querySelector('#lni-gal-cols-btn');
+    const galShuffleBtn = galOverlay.querySelector('#lni-gal-shuffle-btn');
+    const galSourceChat = galOverlay.querySelector('[data-gal-source="chat"]');
+    const galSourceAgy = galOverlay.querySelector('[data-gal-source="agy"]');
+    assert.equal(galSourceChat.textContent, '本局');
+    assert.equal(galSourceAgy.textContent, '画集');
+    assert.equal(galBody.innerHTML.includes('is-cols-2'), true, 'Default gallery grid must render is-cols-2');
+
+    galColsBtn.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+    assert.equal(getSettings().galleryColumns, 1);
+    assert.equal(galBody.innerHTML.includes('is-cols-1'), true, '1-col mode must render is-cols-1');
+    assert.equal(galBody.innerHTML.includes('data-agy-apply-style='), true, '1-col card must expose quick style apply');
+
+    galColsBtn.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+    assert.equal(getSettings().galleryColumns, 3);
+    assert.equal(galBody.innerHTML.includes('is-cols-3'), true, '3-col mode must render is-cols-3');
+    assert.equal(galBody.innerHTML.includes('lni-gal-fav-float'), true, '3-col mode must render floating heart button');
+
+    galColsBtn.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+    assert.equal(getSettings().galleryColumns, 2);
+
+    // Shuffle button toggle updates state
+    assert.equal(getGalleryStateForTest().agyShuffleSeed, 0);
+    galShuffleBtn.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+    assert.ok(getGalleryStateForTest().agyShuffleSeed > 0, 'Clicking shuffle must activate positive seed');
+    galShuffleBtn.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+    assert.equal(getGalleryStateForTest().agyShuffleSeed, 0, 'Second click must turn shuffle off');
+
+    // Compact topbar segmented switch between 本局 & 画集
+    galSourceChat.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+    assert.equal(getGalleryStateForTest().activeSource, 'chat');
+    galSourceAgy.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+    assert.equal(getGalleryStateForTest().activeSource, 'agy');
+    syncFavoriteStateInGalleryDom(favItemB.id, true);
+
+    // 3) Full-screen carousel floating_viewer: playlist wraparound, HUD tap toggle (no accidental close), slideshow cleanup & callbacks
+    let inspectedPromptItem = null;
+    const viewerItems = [favItemA, favItemB, allVaultItems[2]].map((it) => ({
+      src: `/user/images/luker_agy_trials/${it.filename}`,
+      fallbackSrc: it.remoteUrl || '',
+      title: it.titleZh,
+      subtitle: `${it.theme || ''} · ${it.styleCode || ''}`,
+      filename: it.filename,
+      favKey: it.id,
+      rawAgyItem: it,
+    }));
+    openFloatingViewer({
+      items: viewerItems,
+      startIndex: 0,
+      isFavorited: (it) => isGalleryFavorited(it.favKey),
+      onToggleFav: (it) => toggleGalleryFavorite(it.favKey),
+      onInspectPrompt: (it) => {
+        inspectedPromptItem = it.rawAgyItem;
+        openPromptInspector(it.rawAgyItem);
+      },
+    });
+    let fvState = getFloatingViewerStateForTest();
+    assert.equal(fvState.isOpen, true);
+    assert.equal(fvState.total, 3);
+    assert.equal(fvState.currentIndex, 0);
+    assert.equal(fvState.hudHidden, false);
+
+    // Wraparound backward: 0 -> 2, forward: 2 -> 0 -> 1
+    assert.equal(stepFloatingViewerForTest(-1), 2);
+    assert.equal(stepFloatingViewerForTest(1), 0);
+    assert.equal(stepFloatingViewerForTest(1), 1);
+
+    // Single tap toggles HUD hidden without ever closing viewer
+    const fvBackdrop = mockDoc.getElementById('lni-floating-backdrop');
+    assert.equal(toggleFloatingViewerHudForTest(), true);
+    assert.equal(fvBackdrop.classList.contains('is-hud-hidden'), true);
+    assert.equal(getFloatingViewerStateForTest().isOpen, true, 'HUD toggle must never close viewer');
+    assert.equal(toggleFloatingViewerHudForTest(), false);
+    assert.equal(fvBackdrop.classList.contains('is-hud-hidden'), false);
+
+    // Real single pointer tap on backdrop/stage must NOT close viewer after 250ms, only toggle HUD
+    fvBackdrop.dispatchEvent({
+      type: 'pointerdown',
+      pointerId: 1,
+      clientX: 180,
+      clientY: 320,
+      target: mockDoc.getElementById('lni-floating-stage'),
+      preventDefault() {},
+    });
+    fvBackdrop.dispatchEvent({
+      type: 'pointerup',
+      pointerId: 1,
+      clientX: 181,
+      clientY: 321,
+      target: mockDoc.getElementById('lni-floating-stage'),
+      preventDefault() {},
+    });
+    await new Promise((r) => setTimeout(r, 260));
+    assert.equal(getFloatingViewerStateForTest().isOpen, true, 'Single tap on viewer must NEVER close viewer');
+    assert.equal(getFloatingViewerStateForTest().hudHidden, true, 'Single tap must toggle HUD hidden');
+
+    // Fav & prompt callbacks inside viewer
+    const preFav = isGalleryFavorited(viewerItems[1].favKey);
+    triggerFloatingViewerFavForTest();
+    assert.equal(isGalleryFavorited(viewerItems[1].favKey), !preFav, 'Viewer fav button must toggle persisted favorite');
+    assert.equal(triggerFloatingViewerPromptForTest(), true);
+    assert.equal(inspectedPromptItem?.id, viewerItems[1].rawAgyItem.id);
+
+    // Slideshow state machine: 0 -> 4000 -> 7000 -> 0, and closeFloatingViewer clears timer cleanly
+    assert.equal(toggleFloatingViewerSlideshowForTest(), 4000);
+    assert.equal(getFloatingViewerStateForTest().slideshowTimerActive, true);
+    assert.equal(toggleFloatingViewerSlideshowForTest(), 7000);
+    assert.equal(getFloatingViewerStateForTest().slideshowTimerActive, true);
+    assert.equal(toggleFloatingViewerSlideshowForTest(), 0);
+    assert.equal(getFloatingViewerStateForTest().slideshowTimerActive, false);
+    assert.equal(toggleFloatingViewerSlideshowForTest(), 4000);
+    closeFloatingViewer();
+    fvState = getFloatingViewerStateForTest();
+    assert.equal(fvState.isOpen, false);
+    assert.equal(fvState.slideshowIntervalMs, 0);
+    assert.equal(fvState.slideshowTimerActive, false, 'closeFloatingViewer must stop slideshow timer completely');
+
+    // Legacy single-string signature compatibility
+    openFloatingViewer('/user/images/Grace/sample.png', '单图兼容');
+    assert.equal(getFloatingViewerStateForTest().isOpen, true);
+    assert.equal(getFloatingViewerStateForTest().total, 1);
+    closeFloatingViewer();
+
+    // 4) Z-index hierarchy, box-sizing & inline slideshow badge CSS, info toast dedup, floor playlist & zero exclamation marks
+    const latestCss = fs.readFileSync(path.join(ROOT_DIR, 'style.css'), 'utf8');
+    assert.equal(latestCss.includes('z-index: 2147483200;'), true, 'Floating viewer must sit at z-index 2147483200');
+    assert.equal(latestCss.includes('z-index: 2147483400;'), true, 'Prompt inspector must sit above floating viewer at 2147483400');
+    assert.equal(latestCss.includes('#lni-floating-close'), false, 'Legacy #lni-floating-close must stay absent');
+    assert.equal(latestCss.includes('rgba(5, 5, 8, 0.988)'), true, 'Viewer darkroom backdrop must be 0.988 opaque');
+    assert.equal(latestCss.includes('bottom: calc(76px + env(safe-area-inset-bottom, 0px));'), true, 'Toast root must sit above thumb dock');
+    assert.equal(latestCss.includes('.lni-fv-dock-btn.is-play-btn.is-active'), true, 'Active slideshow button must expand inline');
+
+    // Info toast deduplication
+    showToast('第一条提示', 'info', 40);
+    showToast('第二条提示', 'info', 40);
+    const toastRoot = mockDoc.getElementById('lni-toast-root');
+    const infoToasts = toastRoot.querySelectorAll('.lni-toast').filter((el) => el.classList.contains('is-info'));
+    assert.equal(infoToasts.length, 1, 'Consecutive info toasts must replace previous info toast instead of stacking');
+    assert.equal(infoToasts[0].textContent, '第二条提示');
+
+    // Floor multi-shot viewer playlist links shots with chat favKey & subtitle
+    const floorPlaylist = buildFloorViewerPlaylist(1, globalThis.SillyTavern.getContext());
+    assert.equal(floorPlaylist.length, 1);
+    assert.equal(floorPlaylist[0].favKey, 'chat:lni_f1_s0_1_1001.png');
+    assert.equal(floorPlaylist[0].subtitle, '#1 楼 · V5');
+
+    for (const rel of ['src/floating_viewer.js', 'src/gallery_drawer.js', 'src/ui_drawer.js', 'src/config.js', 'src/floor_renderer.js']) {
+      const txt = fs.readFileSync(path.join(ROOT_DIR, rel), 'utf8');
+      const cnExclHits = txt.match(/(['"`])[^'"`\n]*[\u4e00-\u9fff][^'"`\n]*[!\uff01][^'"`\n]*\1/g) || [];
+      assert.equal(cnExclHits.length, 0, `Forbidden exclamation mark in UI copy of ${rel}: ${cnExclHits.join(', ')}`);
+    }
+
     resetGalleryStateForTest();
     resetAgyTrialsVaultCacheForTest();
     resetExternalVaultCacheForTest();
@@ -1946,7 +2253,7 @@ async function runAllTests() {
     else globalThis.__LUKER_TOP_STATUS_BAR__ = prevBus;
   }
 
-  console.log('\n[ALL 17 TEST SUITES PASSED] Zero errors.');
+  console.log('\n[ALL 18 TEST SUITES PASSED] Zero errors.');
 }
 
 runAllTests().catch((err) => {

@@ -5,6 +5,8 @@ import {
   getAllStyles,
   getContextSafe,
   getSettings,
+  isGalleryFavorited,
+  toggleGalleryFavorite,
 } from './config.js';
 import { planFloorShots } from './director.js';
 import { openFloatingViewer } from './floating_viewer.js';
@@ -110,6 +112,42 @@ function findAlternateEngineStyle(currentStyleId, settings) {
     all.find((s) => s.engine === 'v5' && s.pairedFallbackId === current.id) ||
     findStyleById('takaki-v5-porcelain', settings);
   return pairedV5 || current;
+}
+
+function extractImageBasename(pathOrUrl) {
+  const clean = String(pathOrUrl || '').split(/[?#]/)[0];
+  const idx = Math.max(clean.lastIndexOf('/'), clean.lastIndexOf('\\'));
+  const raw = idx >= 0 ? clean.slice(idx + 1) : clean;
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+export function buildFloorViewerPlaylist(mesId, ctx = getContextSafe()) {
+  const rec = getFloorSwipeRecord(mesId, ctx);
+  const validShots = Array.isArray(rec?.shots) ? rec.shots.filter((s) => s && s.imageUrl) : [];
+  return validShots.map((s, idx) => {
+    const shotNo = s.shotIndex || idx + 1;
+    const stageText = String(s.stageLabel || '').replace(/[！!]+/g, '').trim();
+    const titleText = String(s.titleZh || '').replace(/[！!]+/g, '').trim();
+    const combinedTitle =
+      stageText && titleText && stageText !== titleText
+        ? `#${shotNo} ${stageText} · ${titleText}`
+        : `#${shotNo} ${titleText || stageText || '插图'}`;
+    const basename = extractImageBasename(s.imageUrl) || `luker_f${mesId}_s${shotNo}.png`;
+    return {
+      shotId: s.id,
+      src: s.imageUrl,
+      fallbackSrc: '',
+      title: combinedTitle,
+      subtitle: `#${mesId} 楼 · ${s.engine === 'v5' ? 'V5' : 'V4.5'}`,
+      filename: basename,
+      favKey: `chat:${basename}`,
+      rawAgyItem: null,
+    };
+  });
 }
 
 function triggerOriginalDownload(imageUrl, filename) {
@@ -277,6 +315,21 @@ function createShotCardElement(mesId, shot, settings) {
     if (isBlurred) {
       unblurredShots.add(shotBusyKey);
       mountFloorIllustrations(mesId);
+      return;
+    }
+    const items = buildFloorViewerPlaylist(mesId);
+    if (items.length >= 1) {
+      const startIndex = Math.max(
+        0,
+        items.findIndex((it) => it.shotId === shot.id || it.src === shot.imageUrl)
+      );
+      openFloatingViewer({
+        items,
+        startIndex,
+        isFavorited: (it) => isGalleryFavorited(it.favKey),
+        onToggleFav: (it) => toggleGalleryFavorite(it.favKey),
+        onToast: (msg, type, dur) => callbacks.onToast?.(msg, type, dur),
+      });
       return;
     }
     openFloatingViewer(shot.imageUrl, shot.titleZh || shot.stageLabel || '插图预览');

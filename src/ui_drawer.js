@@ -176,6 +176,11 @@ export function showToast(message, type = 'info', durationMs = 2800) {
     root.setAttribute('data-lni-ignore', '1');
     document.body.appendChild(root);
   }
+  if (type === 'info') {
+    root.querySelectorAll('.lni-toast').forEach((old) => {
+      if (old.classList?.contains('is-info')) old.remove();
+    });
+  }
   const el = document.createElement('div');
   el.className = `lni-toast is-${type}`;
   el.textContent = String(message || '').replace(/[！!]+/g, '');
@@ -984,6 +989,23 @@ function renderEndpointsTab(settings) {
   `;
 }
 
+export function syncWorkbenchFullscreenState(settings = getSettings()) {
+  if (!overlayEl) return;
+  const isFs = Boolean(settings?.workbenchFullscreen);
+  overlayEl.classList.toggle('is-fullscreen', isFs);
+  const sheet = overlayEl.querySelector('.lni-bottom-sheet');
+  if (sheet) {
+    sheet.classList.toggle('is-fullscreen', isFs);
+  }
+  const fsBtn = overlayEl.querySelector('#lni-sheet-fullscreen-btn');
+  if (fsBtn) {
+    fsBtn.classList.toggle('is-active', isFs);
+    fsBtn.setAttribute('aria-pressed', isFs ? 'true' : 'false');
+    fsBtn.title = isFs ? '退出全屏高度' : '撑满全屏高度';
+    fsBtn.innerHTML = `<i class="fa-solid ${isFs ? 'fa-compress' : 'fa-expand'}"></i>`;
+  }
+}
+
 function updateWorkbenchHeader(settings = getSettings()) {
   if (!overlayEl) return;
   const activeStyle = getActiveStyle(settings);
@@ -1000,6 +1022,8 @@ function updateWorkbenchHeader(settings = getSettings()) {
     const labelSpan = quotaPill.querySelector('span');
     if (labelSpan) labelSpan.textContent = formatQuotaBadgeText(quota);
   }
+
+  syncWorkbenchFullscreenState(settings);
 
   overlayEl.querySelectorAll('.lni-tabs [data-lni-tab]').forEach((btn) => {
     btn.classList.toggle('is-active', btn.getAttribute('data-lni-tab') === activeTab);
@@ -1521,6 +1545,9 @@ function ensureWorkbenchShell() {
             <i class="fa-solid fa-bolt"></i>
             <span>点击测电</span>
           </button>
+          <button type="button" id="lni-sheet-fullscreen-btn" class="lni-icon-btn" aria-label="切换全屏高度" title="撑满全屏高度">
+            <i class="fa-solid fa-expand"></i>
+          </button>
           <button type="button" id="lni-sheet-close" class="lni-icon-close" aria-label="关闭工作台">✕</button>
         </div>
       </div>
@@ -1553,6 +1580,12 @@ function ensureWorkbenchShell() {
 
   overlayEl.querySelector('#lni-header-quota-pill')?.addEventListener('click', async () => {
     await triggerQuotaProbe();
+  });
+
+  overlayEl.querySelector('#lni-sheet-fullscreen-btn')?.addEventListener('click', () => {
+    const cur = Boolean(getSettings().workbenchFullscreen);
+    const next = updateSettings({ workbenchFullscreen: !cur });
+    syncWorkbenchFullscreenState(next);
   });
 
   overlayEl.querySelector('#lni-sheet-close')?.addEventListener('click', closeWorkbenchDrawer);
