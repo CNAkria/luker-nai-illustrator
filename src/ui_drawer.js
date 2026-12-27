@@ -12,6 +12,7 @@ import {
   setCharacterAnchors,
   updateSettings,
 } from './config.js';
+import { STYLE_IDS_WITH_TRIALS } from './data/agy_trials_catalog.js';
 import { extractCharacterAnchorsViaLlm, fetchAvailableLlmModels } from './director.js';
 import { openFloatingViewer } from './floating_viewer.js';
 import { refreshActiveProgressBars, syncAllVisibleFloors } from './floor_renderer.js';
@@ -751,6 +752,22 @@ function renderExternalVaultView(settings) {
   `;
 }
 
+export function formatStyleBadgeForDisplay(badge, engine = '') {
+  const raw = String(badge || '').trim();
+  if (!raw) return '';
+  const engineRe =
+    engine === 'v5'
+      ? /(?<![A-Za-z0-9])V5(?![A-Za-z0-9.])/gi
+      : engine === 'v45'
+        ? /(?<![A-Za-z0-9])V4\.5(?![A-Za-z0-9.])/gi
+        : /(?<![A-Za-z0-9])V(?:4\.5|5)(?![A-Za-z0-9.])/gi;
+  const parts = raw
+    .split(/\s*·\s*/)
+    .map((seg) => seg.replace(engineRe, '').replace(/\s{2,}/g, ' ').trim())
+    .filter(Boolean);
+  return parts.join(' · ');
+}
+
 function renderStylesTab(settings) {
   if (extVaultViewOpen) {
     return renderExternalVaultView(settings);
@@ -800,6 +817,8 @@ function renderStylesTab(settings) {
                 const isActive = settings.activeStyleId === s.id;
                 const isCustom = s.category === 'custom';
                 const previewUrl = resolveStylePreviewUrl(s);
+                const hasTrials = STYLE_IDS_WITH_TRIALS.has(s.id);
+                const displayBadge = formatStyleBadgeForDisplay(s.badge, s.engine);
                 return `
                 <div class="lni-style-item ${isActive ? 'is-active' : ''}" data-lni-select-style="${escapeHtml(s.id)}">
                   <div class="lni-style-thumb-wrap"${previewUrl ? ` data-lni-preview-style="${escapeHtml(s.id)}"` : ''}>
@@ -820,7 +839,7 @@ function renderStylesTab(settings) {
                       <span class="lni-style-name">${escapeHtml(s.name)}</span>
                       <div class="lni-style-meta">
                         <span class="lni-engine-badge ${s.engine === 'v5' ? 'is-v5' : 'is-v45'}">${s.engine === 'v5' ? 'V5' : 'V4.5'}</span>
-                        ${s.badge ? `<span class="lni-mini-badge">${escapeHtml(s.badge)}</span>` : ''}
+                        ${displayBadge ? `<span class="lni-mini-badge">${escapeHtml(displayBadge)}</span>` : ''}
                         ${
                           isCustom
                             ? `<button type="button" class="lni-pager-btn" data-lni-edit-style="${escapeHtml(s.id)}" title="编辑"><i class="fa-solid fa-pen"></i></button>
@@ -830,7 +849,17 @@ function renderStylesTab(settings) {
                       </div>
                     </div>
                     <div class="lni-style-desc">${escapeHtml(s.description || '')}</div>
-                    <div class="lni-style-tags">${escapeHtml((s.prefixPrompt || '').slice(0, 110))}</div>
+                    <div class="lni-style-foot">
+                      <div class="lni-style-tags">${escapeHtml((s.prefixPrompt || '').slice(0, 110))}</div>
+                      ${
+                        hasTrials
+                          ? `<button type="button" class="lni-style-trials-btn" data-lni-style-trials="${escapeHtml(s.id)}" data-lni-style-name="${escapeHtml(s.name)}" title="查看该画风试跑实拍图" aria-label="查看该画风试跑图">
+                               <i class="fa-regular fa-images"></i>
+                               <span>试跑图</span>
+                             </button>`
+                          : ''
+                      }
+                    </div>
                   </div>
                 </div>`;
               })
@@ -1059,9 +1088,27 @@ function bindBodyEvents(bodyEl) {
     });
   });
 
+  bodyEl.querySelectorAll('[data-lni-style-trials]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const styleId = btn.getAttribute('data-lni-style-trials');
+      const styleLabel = btn.getAttribute('data-lni-style-name') || '';
+      if (!styleId) return;
+      closeWorkbenchDrawer();
+      galleryOpener?.({ source: 'agy', styleId, styleLabel });
+    });
+  });
+
   bodyEl.querySelectorAll('[data-lni-select-style]').forEach((item) => {
     item.addEventListener('click', (e) => {
-      if (e.target.closest('[data-lni-edit-style], [data-lni-del-style], [data-lni-preview-style]')) return;
+      if (
+        e.target.closest(
+          '[data-lni-edit-style], [data-lni-del-style], [data-lni-preview-style], [data-lni-style-trials]'
+        )
+      ) {
+        return;
+      }
       const id = item.getAttribute('data-lni-select-style');
       const updated = updateSettings({ activeStyleId: id });
       const chosen = getActiveStyle(updated);

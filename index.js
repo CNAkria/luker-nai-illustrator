@@ -108,6 +108,7 @@ function bootstrap() {
 
   initGalleryDrawer({
     onOpenWorkbench: () => openWorkbenchDrawer(),
+    onStyleChanged: () => refreshSummaryCard(),
     onToast: (msg, type) => showToast(msg, type),
   });
   setGalleryOpener((opts) => openGalleryDrawer(opts));

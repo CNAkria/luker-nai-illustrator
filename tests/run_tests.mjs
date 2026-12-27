@@ -47,13 +47,30 @@ import {
   setSlot,
 } from '../src/top_status_bus.js';
 import {
-  AGY_TRIALS_CATALOG,
   AGY_TRIALS_FOLDER,
+  AGY_TRIALS_SUITE_COUNTS,
+  AGY_TRIALS_TOTAL_COUNT,
+  STYLE_IDS_WITH_TRIALS,
+  getLoadedAgyTrialsCatalog,
+  isAgyTrialsVaultLoaded,
+  loadAgyTrialsVault,
+  resetAgyTrialsVaultCacheForTest,
   resolveAgyTrialImageUrl,
+  resolveAgyTrialRemoteUrl,
 } from '../src/data/agy_trials_catalog.js';
 import {
+  applyStyleFromInspector,
   collectChatGalleryGroups,
   filterAgyCatalog,
+  formatStyleFilterChipLabel,
+  getGalleryStateForTest,
+  initGalleryDrawer,
+  normalizeAgyModelKey,
+  openGalleryDrawer,
+  openPromptInspector,
+  renderAgyPillsHtml,
+  resetGalleryStateForTest,
+  resolveGalleryCardImageState,
 } from '../src/gallery_drawer.js';
 import {
   initFloorRenderer,
@@ -62,6 +79,7 @@ import {
 import {
   buildStyleCardFromExternalItem,
   filterExternalVaultItems,
+  formatStyleBadgeForDisplay,
   getExternalVaultStateForTest,
   loadExternalStringVault,
   mountExtensionSettingsSummary,
@@ -197,7 +215,7 @@ function wrapInStreamingDataDescriptorZip(fileName, rawBuf) {
 }
 
 async function runAllTests() {
-  console.log('[1/15] Zero-Secret & Zero-Exclamation repository scan...');
+  console.log('[1/17] Zero-Secret, Zero-LocalPath & Zero-Exclamation repository scan...');
   assert.equal(DEFAULT_SETTINGS.llmBaseUrl, '');
   assert.equal(DEFAULT_SETTINGS.llmApiKey, '');
   assert.equal(DEFAULT_SETTINGS.naiBaseUrl, '');
@@ -205,6 +223,7 @@ async function runAllTests() {
 
   const allowedHosts = new Set([
     'github.com',
+    'cnakria.github.io',
     'api.novelai.net',
     'your-llm-endpoint.example',
     'localhost',
@@ -220,6 +239,13 @@ async function runAllTests() {
       false,
       `Potential secret token leaked in ${rel}`
     );
+    if (!rel.startsWith('tests')) {
+      assert.equal(
+        /(?<![A-Za-z])[A-Za-z]:[/\\]|\/Users\//.test(content),
+        false,
+        `Local disk path leaked in ${rel}`
+      );
+    }
     // Check full-width Chinese exclamation mark (\uff01)
     const strippedRegexClasses = content.replace(/\[\uff01!\]/g, '');
     assert.equal(
@@ -369,12 +395,12 @@ async function runAllTests() {
   const sseOut = parseSsePayload(mockSse);
   assert.deepEqual(JSON.parse(sseOut), { shots: [{ shotIndex: 1, scenePrompt: '1girl' }] });
 
-  console.log('[8/16] v1.4.0 manifest branding, settings defaults & hydrateSettings boundary fallback...');
+  console.log('[8/17] v1.5.0 manifest branding, settings defaults & hydrateSettings boundary fallback...');
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'manifest.json'), 'utf8'));
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   assert.equal(manifest.display_name, '🎨 CN的文生图插件');
-  assert.equal(manifest.version, '1.4.0');
-  assert.equal(pkg.version, '1.4.0');
+  assert.equal(manifest.version, '1.5.0');
+  assert.equal(pkg.version, '1.5.0');
 
   assert.equal(DEFAULT_SETTINGS.cardGlassStyle, 'frost_a');
   assert.equal(DEFAULT_SETTINGS.showCardEngineToggle, false);
@@ -926,19 +952,62 @@ async function runAllTests() {
     assert.equal(wbCtx.includes('金银铜三阶货币'), false, 'Non-character rule entry must be excluded');
     assert.equal(wbCtx.includes(SHEEN_APPEARANCE_BASELINE), true, 'Sheen baseline should auto-inject when unconfigured');
 
-    console.log('[12/15] AGY trials catalog integrity & filtering...');
+    console.log('[12/17] Lazy 1,672-image vault integrity, 8-suite conservation & legacy filter compatibility...');
+    resetAgyTrialsVaultCacheForTest();
     assert.equal(AGY_TRIALS_FOLDER, 'luker_agy_trials');
-    assert.equal(AGY_TRIALS_CATALOG.length, 326);
-    assert.equal(AGY_TRIALS_CATALOG.filter((x) => x.suite === 'v45_64').length, 64);
-    assert.equal(AGY_TRIALS_CATALOG.filter((x) => x.suite === 'bench_4m').length, 256);
-    assert.equal(AGY_TRIALS_CATALOG.filter((x) => x.suite === 'takaki_init').length, 6);
-    assert.equal(AGY_TRIALS_CATALOG.filter((x) => x.reusedBaseline).length, 32);
-    const catalogSerialized = JSON.stringify(AGY_TRIALS_CATALOG);
-    assert.equal(/C:\\\\|C:\/|\/Users\/|pst-[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{16,}/.test(catalogSerialized), false);
-    assert.equal(catalogSerialized.includes('\uff01'), false);
+    assert.equal(AGY_TRIALS_TOTAL_COUNT, 1672);
+    assert.equal(isAgyTrialsVaultLoaded(), false, 'Trials vault must NOT preload at module import');
+    assert.equal(getLoadedAgyTrialsCatalog().length, 0);
+
+    const trialsVaultRaw = fs.readFileSync(path.join(ROOT_DIR, 'src/data/agy_trials_vault.json'), 'utf8');
+    const loadedTrialsVault = await loadAgyTrialsVault(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => JSON.parse(trialsVaultRaw),
+    }));
+    assert.equal(isAgyTrialsVaultLoaded(), true);
+    assert.equal(loadedTrialsVault.total, 1672);
+    const catalogItems = getLoadedAgyTrialsCatalog();
+    assert.equal(catalogItems.length, 1672);
+
+    const expectedSuiteCounts = {
+      fetish_366: 366,
+      zero_240: 240,
+      blind_32: 32,
+      adaze_62: 62,
+      v45_64: 64,
+      bench_4m: 256,
+      takaki_init: 6,
+      sigea_vault_646: 646,
+    };
+    for (const [suiteId, expectedCount] of Object.entries(expectedSuiteCounts)) {
+      const actual = catalogItems.filter((x) => x.suite === suiteId).length;
+      assert.equal(actual, expectedCount, `Suite ${suiteId} count mismatch: ${actual} !== ${expectedCount}`);
+      assert.equal(AGY_TRIALS_SUITE_COUNTS[suiteId], expectedCount);
+    }
+    assert.equal(catalogItems.filter((x) => x.reusedBaseline).length, 32);
+    assert.equal(catalogItems[0].suite, 'fetish_366', 'Default vault order must lead with fetish_366');
+
+    const seenTrialIds = new Set();
+    const seenTrialFiles = new Set();
+    for (const item of catalogItems) {
+      assert.equal(seenTrialIds.has(item.id), false, `Duplicate trial id: ${item.id}`);
+      seenTrialIds.add(item.id);
+      assert.equal(seenTrialFiles.has(item.filename), false, `Duplicate trial filename: ${item.filename}`);
+      seenTrialFiles.add(item.filename);
+      assert.equal(/\[(?:1x|2x|[^\]]*已插卡)/.test(item.titleZh || ''), false, `Unpurified title: ${item.titleZh}`);
+      if (item.suite === 'fetish_366' || item.suite === 'zero_240' || item.suite === 'blind_32') {
+        assert.ok(item.prompt && item.prompt.trim().length > 40, `Missing full prompt for ${item.id}`);
+      }
+    }
+
     assert.equal(
-      resolveAgyTrialImageUrl(AGY_TRIALS_CATALOG[0].filename),
-      `/user/images/luker_agy_trials/${AGY_TRIALS_CATALOG[0].filename}`
+      resolveAgyTrialImageUrl(catalogItems[0].filename),
+      `/user/images/luker_agy_trials/${catalogItems[0].filename}`
+    );
+    assert.equal(
+      resolveAgyTrialImageUrl(catalogItems[0]),
+      `/user/images/luker_agy_trials/${catalogItems[0].filename}`
     );
     assert.equal(filterAgyCatalog({ group: '4n', engine: 'v5', floor: 2 }).length, 1);
 
@@ -1694,6 +1763,177 @@ async function runAllTests() {
     assert.ok(convertedCard.negativePrompt.length > 0);
     assert.equal(convertedCard.description.includes('\uff01'), false);
     assert.equal(convertedCard.description.includes('!'), false);
+    console.log('[17/17] v1.5.0 54/54 style previews (480x702), multi-filter search, remoteUrl fallback & bidirectional linkage...');
+    // 1) 54/54 built-in style preview full coverage & WebP dimension verification
+    function readWebpDimensions(buf) {
+      assert.equal(buf.subarray(0, 4).toString('ascii'), 'RIFF');
+      assert.equal(buf.subarray(8, 12).toString('ascii'), 'WEBP');
+      const chunk = buf.subarray(12, 16).toString('ascii');
+      if (chunk === 'VP8X') {
+        const w = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16));
+        const h = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16));
+        return { width: w, height: h };
+      }
+      if (chunk === 'VP8 ') {
+        const w = buf.readUInt16LE(26) & 0x3fff;
+        const h = buf.readUInt16LE(28) & 0x3fff;
+        return { width: w, height: h };
+      }
+      if (chunk === 'VP8L') {
+        const bits = buf.readUInt32LE(21);
+        const w = (bits & 0x3fff) + 1;
+        const h = ((bits >> 14) & 0x3fff) + 1;
+        return { width: w, height: h };
+      }
+      throw new Error(`Unsupported WebP chunk: ${chunk}`);
+    }
+
+    assert.equal(BUILTIN_STYLES.length, 54);
+    assert.equal(BUNDLED_PREVIEW_STYLE_IDS.size, 54, 'All 54 built-in styles must have bundled previews');
+    for (const s of BUILTIN_STYLES) {
+      assert.equal(BUNDLED_PREVIEW_STYLE_IDS.has(s.id), true, `Missing style in BUNDLED_PREVIEW_STYLE_IDS: ${s.id}`);
+      const wp = path.join(ROOT_DIR, 'assets', 'style-previews', `${s.id}.webp`);
+      assert.equal(fs.existsSync(wp), true, `Missing preview WebP on disk: ${s.id}.webp`);
+      const buf = fs.readFileSync(wp);
+      assert.ok(buf.length > 5000, `WebP preview <= 5000 bytes for ${s.id}`);
+      const dims = readWebpDimensions(buf);
+      assert.deepEqual(dims, { width: 480, height: 702 }, `WebP preview dimensions mismatch for ${s.id}`);
+    }
+
+    // 2) Multi-dimensional filtering: keyword, theme (T1-T3), model normalization, styleId linkage
+    assert.equal(normalizeAgyModelKey('4ch'), '4c');
+    assert.equal(normalizeAgyModelKey('4c'), '4c');
+    assert.equal(normalizeAgyModelKey('helium'), '4he');
+    assert.equal(normalizeAgyModelKey('4he'), '4he');
+
+    const t1Hits = filterAgyCatalog({ group: 'fetish_366', theme: 'T1' });
+    const t2Hits = filterAgyCatalog({ group: 'fetish_366', theme: 'T2' });
+    const t3Hits = filterAgyCatalog({ group: 'fetish_366', theme: 'T3' });
+    assert.ok(t1Hits.length > 0 && t2Hits.length > 0 && t3Hits.length > 0);
+    assert.equal(t1Hits.length + t2Hits.length + t3Hits.length, 366, 'T1+T2+T3 must cover all 366 fetish items');
+
+    const model4cHits = filterAgyCatalog({ model: '4c' });
+    assert.ok(model4cHits.some((x) => x.suite === 'fetish_366' && x.modelKey === '4c'));
+    assert.ok(model4cHits.some((x) => x.suite === 'bench_4m' && x.modelKey === '4ch'), '4c model filter must match legacy 4ch');
+
+    const modelHeHits = filterAgyCatalog({ model: '4he' });
+    assert.ok(modelHeHits.some((x) => x.suite === 'zero_240' && x.modelKey === '4he'));
+    assert.ok(modelHeHits.some((x) => x.suite === 'bench_4m' && x.modelKey === 'helium'), '4he model filter must match legacy helium');
+
+    const st01Hits = filterAgyCatalog({ styleId: 'st01-lucifer4-v45-skin2d' });
+    assert.ok(st01Hits.some((x) => x.suite === 'zero_240'), 'ST01 filter must include zero_240');
+    assert.ok(st01Hits.some((x) => x.suite === 'fetish_366'), 'ST01 filter must include fetish_366');
+
+    const kwCnHits = filterAgyCatalog({ query: '艾露 ST01' });
+    assert.ok(kwCnHits.length >= 3, 'Multi-term search 艾露 ST01 must match');
+    const kwEnHits = filterAgyCatalog({ query: 'latex' });
+    assert.ok(kwEnHits.length > 0, 'English prompt keyword search must match');
+
+    // 3) Dual-channel remoteUrl fallback for sigea_vault_646
+    const sigeaSample = getLoadedAgyTrialsCatalog().find((x) => x.suite === 'sigea_vault_646');
+    const fetishSample = getLoadedAgyTrialsCatalog().find((x) => x.suite === 'fetish_366');
+    assert.ok(sigeaSample && resolveAgyTrialRemoteUrl(sigeaSample).startsWith('https://cnakria.github.io/sigea-media-vault/'));
+
+    const unsyncedRemoteState = resolveGalleryCardImageState(sigeaSample, {
+      probeOk: true,
+      syncedSet: new Set(),
+    });
+    assert.equal(unsyncedRemoteState.showPlaceholder, false, 'Item with remoteUrl must fall back instead of showing placeholder');
+    assert.equal(unsyncedRemoteState.imgSrc, sigeaSample.remoteUrl);
+    assert.equal(unsyncedRemoteState.usingRemote, true);
+
+    const syncedRemoteState = resolveGalleryCardImageState(sigeaSample, {
+      probeOk: true,
+      syncedSet: new Set([sigeaSample.filename]),
+    });
+    assert.equal(syncedRemoteState.showPlaceholder, false);
+    assert.equal(syncedRemoteState.imgSrc, `/user/images/luker_agy_trials/${sigeaSample.filename}`);
+    assert.equal(syncedRemoteState.fallbackUrl, sigeaSample.remoteUrl);
+
+    const unprobedRemoteState = resolveGalleryCardImageState(sigeaSample, {
+      probeOk: false,
+      syncedSet: new Set(),
+    });
+    assert.equal(unprobedRemoteState.imgSrc, `/user/images/luker_agy_trials/${sigeaSample.filename}`);
+    assert.equal(unprobedRemoteState.fallbackUrl, sigeaSample.remoteUrl);
+
+    const unsyncedLocalOnlyState = resolveGalleryCardImageState(fetishSample, {
+      probeOk: true,
+      syncedSet: new Set(),
+    });
+    assert.equal(unsyncedLocalOnlyState.showPlaceholder, true, 'Unsynced item without remoteUrl must show placeholder');
+
+    // 4) Bidirectional Style Workshop <-> Gallery linkage & Inspector style apply
+    assert.equal(STYLE_IDS_WITH_TRIALS.size, 40);
+    openWorkbenchDrawer('styles');
+    const stylesHtmlV15 = sheetOverlay.querySelector('.lni-sheet-body').innerHTML;
+    assert.equal(stylesHtmlV15.includes('data-lni-style-trials="st01-lucifer4-v45-skin2d"'), true);
+    assert.equal(stylesHtmlV15.includes('data-lni-style-trials="takaki-v5-porcelain"'), true);
+    assert.equal(stylesHtmlV15.includes('data-lni-style-trials="custom_no_thumb"'), false);
+
+    resetGalleryStateForTest();
+    let styleChangedId = '';
+    const inspectorToasts = [];
+    initGalleryDrawer({
+      onStyleChanged: (style) => {
+        styleChangedId = style?.id || '';
+      },
+      onToast: (msg) => {
+        inspectorToasts.push(msg);
+      },
+    });
+    openGalleryDrawer({ source: 'agy', styleId: 'st01-lucifer4-v45-skin2d', styleLabel: 'ST01' });
+    const gState = getGalleryStateForTest();
+    assert.equal(gState.activeSource, 'agy');
+    assert.equal(gState.agyStyleFilterId, 'st01-lucifer4-v45-skin2d');
+
+    const st34Item = getLoadedAgyTrialsCatalog().find((x) => x.styleId === 'st34-terasu-latex-mirror-v45');
+    assert.ok(st34Item, 'Vault must contain st34-terasu-latex-mirror-v45 trial item');
+    openPromptInspector(st34Item);
+    const piSheetHtml =
+      mockDoc.getElementById('lni-prompt-inspector-overlay')?.querySelector('.lni-bottom-sheet')?.innerHTML || '';
+    assert.equal(piSheetHtml.includes('id="lni-pi-apply-style"'), true, 'Prompt inspector must render 套用此画风 button for matched style');
+    assert.equal(piSheetHtml.includes('套用此画风'), true);
+    const appliedStyle = applyStyleFromInspector(st34Item.styleId);
+    assert.equal(appliedStyle?.id, 'st34-terasu-latex-mirror-v45');
+    assert.equal(getSettings().activeStyleId, 'st34-terasu-latex-mirror-v45');
+    assert.equal(styleChangedId, 'st34-terasu-latex-mirror-v45');
+    assert.equal(inspectorToasts[0]?.includes('已切换画风为'), true);
+    assert.equal(inspectorToasts[0]?.includes('!') || inspectorToasts[0]?.includes('\uff01'), false);
+
+    // 5) 394px narrow-screen polish assertions: theme-first strip, compact style chip & deduped style badge
+    const fetishPillsHtml = renderAgyPillsHtml('fetish_366');
+    const subStrip = fetishPillsHtml.split('data-gal-strip="agy-sub"')[1] || '';
+    const themeIdx = subStrip.indexOf('data-gal-agy-theme="all"');
+    const engineIdx = subStrip.indexOf('data-gal-agy-engine="all"');
+    assert.ok(themeIdx > 0 && engineIdx > 0 && themeIdx < engineIdx, 'fetish_366 themes must appear before engine/model pills');
+    assert.equal(subStrip.includes('T1 胶衣绿帽'), true);
+    assert.equal(subStrip.includes('T2 皮裤足交'), true);
+    assert.equal(subStrip.includes('T3 胶套舔菊'), true);
+
+    assert.equal(
+      formatStyleFilterChipLabel('[ST34] 全网名串 · Terasu 液态镜面黑胶高反光'),
+      'ST34 · Terasu 液态镜面黑胶高反光'
+    );
+    assert.equal(
+      formatStyleFilterChipLabel('[ST01] 类脑路西法4号 · 清透肤质二次元'),
+      'ST01 · 清透肤质二次元'
+    );
+    assert.equal(
+      formatStyleFilterChipLabel('智库精选 · V5 清透丝滑插画 (Ask × Entei)'),
+      'V5 清透丝滑插画 (Ask × Entei)'
+    );
+
+    assert.equal(formatStyleBadgeForDisplay('类脑精选 · V4.5', 'v45'), '类脑精选');
+    assert.equal(formatStyleBadgeForDisplay('V4.5 · 0耗电', 'v45'), '0耗电');
+    assert.equal(formatStyleBadgeForDisplay('盲测主力 V5', 'v5'), '盲测主力');
+    assert.equal(formatStyleBadgeForDisplay('V5', 'v5'), '');
+    assert.equal(formatStyleBadgeForDisplay('SF-Z04', 'v5'), 'SF-Z04');
+    assert.equal(stylesHtmlV15.includes('类脑精选 · V4.5'), false, 'Rendered style card must not duplicate V4.5 in mini badge');
+    assert.equal(stylesHtmlV15.includes('<span class="lni-mini-badge">类脑精选</span>'), true);
+
+    resetGalleryStateForTest();
+    resetAgyTrialsVaultCacheForTest();
     resetExternalVaultCacheForTest();
   } finally {
     if (prevDoc === undefined) delete globalThis.document;
@@ -1706,7 +1946,7 @@ async function runAllTests() {
     else globalThis.__LUKER_TOP_STATUS_BAR__ = prevBus;
   }
 
-  console.log('\n[ALL 16 TEST SUITES PASSED] Zero errors.');
+  console.log('\n[ALL 17 TEST SUITES PASSED] Zero errors.');
 }
 
 runAllTests().catch((err) => {
