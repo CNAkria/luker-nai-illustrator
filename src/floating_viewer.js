@@ -249,6 +249,7 @@ function updateHudMeta() {
     const nextBtn = dockEl.querySelector('#lni-fv-next');
     const playBtn = dockEl.querySelector('#lni-fv-play');
     const promptBtn = dockEl.querySelector('#lni-fv-prompt');
+    const styleBtn = dockEl.querySelector('#lni-fv-apply-style');
     const dlBtn = dockEl.querySelector('#lni-fv-dl');
 
     if (prevBtn) prevBtn.hidden = !multi;
@@ -256,9 +257,11 @@ function updateHudMeta() {
     if (playBtn) playBtn.hidden = !multi;
 
     const canPrompt = Boolean(
-      typeof viewerCallbacks.onInspectPrompt === 'function' && (item?.rawAgyItem || item?.prompt)
+      typeof viewerCallbacks.onInspectPrompt === 'function' && (item?.rawAgyItem || item?.prompt || item?.chatItem)
     );
     if (promptBtn) promptBtn.hidden = !canPrompt;
+    const canApplyStyle = Boolean(typeof viewerCallbacks.onApplyStyle === 'function' && item?.styleId);
+    if (styleBtn) styleBtn.hidden = !canApplyStyle;
     if (dlBtn) dlBtn.hidden = !item || (!item.src && !item.fallbackSrc);
 
     syncFavButtonUi();
@@ -414,6 +417,13 @@ function handlePromptAction() {
   const item = getCurrentItem();
   if (!item || typeof viewerCallbacks.onInspectPrompt !== 'function') return false;
   viewerCallbacks.onInspectPrompt(item);
+  return true;
+}
+
+function handleApplyStyleAction() {
+  const item = getCurrentItem();
+  if (!item?.styleId || typeof viewerCallbacks.onApplyStyle !== 'function') return false;
+  viewerCallbacks.onApplyStyle(item);
   return true;
 }
 
@@ -780,8 +790,10 @@ function ensureViewerDom() {
   playBadge.hidden = true;
   playBtn.appendChild(playBadge);
 
-  const promptBtn = makeDockBtn('lni-fv-prompt', '查看提示词与套用画风', '', 'is-word-btn');
+  const promptBtn = makeDockBtn('lni-fv-prompt', '查看提示词与参数', '', 'is-word-btn');
   promptBtn.textContent = '词';
+
+  const styleBtn = makeDockBtn('lni-fv-apply-style', '套用画风', 'fa-solid fa-palette', 'is-style-btn');
 
   const dlBtn = makeDockBtn('lni-fv-dl', '保存原图', 'fa-solid fa-download');
   const nextBtn = makeDockBtn('lni-fv-next', '下一张', 'fa-solid fa-chevron-right', 'is-next-btn');
@@ -790,6 +802,7 @@ function ensureViewerDom() {
   dockEl.appendChild(favBtn);
   dockEl.appendChild(playBtn);
   dockEl.appendChild(promptBtn);
+  dockEl.appendChild(styleBtn);
   dockEl.appendChild(dlBtn);
   dockEl.appendChild(nextBtn);
 
@@ -822,6 +835,10 @@ function ensureViewerDom() {
   promptBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     handlePromptAction();
+  });
+  styleBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    handleApplyStyleAction();
   });
   dlBtn.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -964,6 +981,10 @@ export function triggerFloatingViewerFavForTest() {
 
 export function triggerFloatingViewerPromptForTest() {
   return handlePromptAction();
+}
+
+export function triggerFloatingViewerApplyStyleForTest() {
+  return handleApplyStyleAction();
 }
 
 export function installInlineImageRescue(getSettingsFn) {

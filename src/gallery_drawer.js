@@ -1,9 +1,11 @@
 import {
+  EXTRA_KEY,
   findStyleById,
   getContextSafe,
   getCurrentCharacterName,
   getSettings,
   isGalleryFavorited,
+  recordStyleUsage,
   sanitizeFolderName,
   toggleGalleryFavorite,
   updateSettings,
@@ -19,6 +21,7 @@ import {
 } from './data/agy_trials_catalog.js';
 import { openFloatingViewer } from './floating_viewer.js';
 import { getFloorSwipeRecord, setShotHistoryIndex } from './floor_renderer.js';
+import { enqueueIdleThumbTask, getCachedThumb, getCachedThumbSync } from './thumb_cache.js';
 
 const PAGE_SIZE = 36;
 const SEARCH_DEBOUNCE_MS = 180;
@@ -73,10 +76,16 @@ let agySearchDebounceTimer = null;
 
 let currentAgyRenderedList = [];
 let currentChatPlaylist = [];
+let currentChatItemsByKey = new Map();
+let chatRenderCount = 0;
+let chatCleanupConfirmOpen = false;
+let chatCleanupBusy = false;
 
 let stickyCollapsed = false;
 let stickyManualCollapsed = false;
 let lastBodyScrollTop = 0;
+let scrollRafId = null;
+let stickyToggleLockUntil = 0;
 let infiniteObserver = null;
 
 let agyVaultLoading = false;
@@ -92,6 +101,7 @@ let syncedAgyFileSet = new Set();
 let callbacks = {
   onOpenWorkbench: () => {},
   onStyleChanged: () => {},
+  onOpenShotEditor: () => {},
   onToast: () => {},
 };
 
@@ -117,6 +127,7 @@ export function getGalleryStateForTest() {
     agyVaultError,
     vaultLoaded: isAgyTrialsVaultLoaded(),
     renderedCount: currentAgyRenderedList.length,
+    chatRenderCount,
   };
 }
 
@@ -125,6 +136,11 @@ export function resetGalleryStateForTest() {
     clearTimeout(agySearchDebounceTimer);
     agySearchDebounceTimer = null;
   }
+  if (scrollRafId && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(scrollRafId);
+  }
+  scrollRafId = null;
+  stickyToggleLockUntil = 0;
   disconnectInfiniteObserver();
   activeSource = 'chat';
   renderedStickyMode = '';
@@ -142,12 +158,18 @@ export function resetGalleryStateForTest() {
   agyVisibleCount = PAGE_SIZE;
   currentAgyRenderedList = [];
   currentChatPlaylist = [];
+  currentChatItemsByKey = new Map();
+  chatRenderCount = 0;
+  chatCleanupConfirmOpen = false;
+  chatCleanupBusy = false;
   stickyCollapsed = false;
   stickyManualCollapsed = false;
   lastBodyScrollTop = 0;
   agyVaultLoading = false;
   agyVaultError = '';
   agySearchIndexCache = new WeakMap();
+  chatDiskCacheFolder = '';
+  chatDiskFiles = [];
   agySyncProbed = false;
   agySyncProbeOk = false;
   syncedAgyFileSet = new Set();
@@ -251,6 +273,7 @@ export function applyStyleFromInspector(styleId) {
   const matched = findStyleById(styleId, getSettings());
   if (!matched) return null;
   updateSettings({ activeStyleId: matched.id });
+  recordStyleUsage(matched.id);
   callbacks.onStyleChanged?.(matched);
   callbacks.onToast?.(`已切换画风为 ${stripExcl(matched.name)}`, 'ok');
   return matched;
@@ -393,7 +416,16 @@ export function collectChatGalleryGroups(ctx = getContextSafe(), settings = getS
           styleId: styleObj?.id || styleId || shot.styleId || '',
           styleName: styleObj?.name || '',
           titleZh: stripExcl(shot.titleZh || shot.stageLabel || `第 ${mesId} 楼插图`),
+          stageLabel: stripExcl(shot.stageLabel || ''),
           seed: seed || shot.seed || '',
+          prompt: shot.fullPrompt || shot.scenePrompt || '',
+          scenePrompt: shot.scenePrompt || '',
+          negativePrompt: shot.negativePrompt || '',
+          cameraAndScene: shot.cameraAndScene || '',
+          charCaptions: Array.isArray(shot.charCaptions) ? shot.charCaptions : [],
+          sceneNeg: shot.sceneNeg || '',
+          orientation: shot.orientation || 'portrait',
+          shotRef: shot,
           isCurrent,
           historyIndex,
           isDiskOrphan: false,
@@ -471,6 +503,93 @@ export function collectChatGalleryGroups(ctx = getContextSafe(), settings = getS
     .filter((g) => g.items.length > 0)
     .sort((a, b) => b.mesId - a.mesId)
     .map(({ mesId, items }) => ({ mesId, items }));
+}
+
+export function collectDeletableChatDiskOrphans(
+  ctx = getContextSafe(),
+  settings = getSettings(),
+  diskFiles = chatDiskFiles
+) {
+  const folder = sanitizeFolderName(getCurrentCharacterName(ctx));
+  const displayedNames = new Set();
+  const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
+  for (const msg of chat) {
+    const bucket = msg?.extra?.[EXTRA_KEY];
+    if (!bucket || typeof bucket !== 'object') continue;
+    for (const swipeRec of Object.values(bucket)) {
+      if (!swipeRec || !Array.isArray(swipeRec.shots)) continue;
+      for (const shot of swipeRec.shots) {
+        if (shot?.imageUrl) {
+          const base = extractBasename(shot.imageUrl);
+          if (base) displayedNames.add(base);
+        }
+      }
+    }
+  }
+
+  const favNames = new Set();
+  for (const key of Array.isArray(settings?.galleryFavorites) ? settings.galleryFavorites : []) {
+    const s = String(key || '');
+    if (s.startsWith('chat:')) {
+      const name = s.slice(5).trim();
+      if (name) favNames.add(name);
+    }
+  }
+
+  const seen = new Set();
+  const deletable = [];
+  for (const rawFile of Array.isArray(diskFiles) ? diskFiles : []) {
+    const baseName = extractBasename(rawFile);
+    if (!/^lni_f\d+_s\d+_\d+_/i.test(baseName)) continue;
+    if (seen.has(baseName)) continue;
+    seen.add(baseName);
+    if (displayedNames.has(baseName) || favNames.has(baseName)) continue;
+    const filePath = String(rawFile).startsWith('/') ? String(rawFile) : `/user/images/${folder}/${baseName}`;
+    deletable.push({ filename: baseName, path: filePath });
+  }
+  return deletable;
+}
+
+export async function deleteChatDiskOrphans(
+  orphans,
+  { ctx = getContextSafe(), fetchImpl = globalThis.fetch } = {}
+) {
+  const list = Array.isArray(orphans) ? orphans : [];
+  if (list.length === 0 || typeof fetchImpl !== 'function') {
+    return { deletedCount: 0, unsupported: false, deletedNames: [] };
+  }
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(ctx?.getRequestHeaders ? ctx.getRequestHeaders() : {}),
+  };
+  const deletedNames = [];
+  let unsupported = false;
+
+  for (const item of list) {
+    try {
+      const res = await fetchImpl('/api/images/delete', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ path: item.path }),
+      });
+      if (res?.ok) {
+        deletedNames.push(item.filename);
+      } else if (res && [404, 405, 501].includes(res.status)) {
+        unsupported = true;
+        break;
+      }
+    } catch {
+      unsupported = true;
+      break;
+    }
+  }
+
+  if (deletedNames.length > 0) {
+    const removedSet = new Set(deletedNames);
+    chatDiskFiles = chatDiskFiles.filter((f) => !removedSet.has(extractBasename(f)));
+  }
+
+  return { deletedCount: deletedNames.length, unsupported, deletedNames };
 }
 
 function getAgyItemSearchHaystack(item) {
@@ -649,8 +768,31 @@ function buildUnsyncedPlaceholderHtml(item) {
 function renderChatStickyBar(groups) {
   const totalImages = groups.reduce((acc, g) => acc + g.items.length, 0);
   const summary = groups.length > 0 ? `本局 ${totalImages} 张 · ${groups.length} 个楼层` : '本局暂无生图';
+  const deletableOrphans = collectDeletableChatDiskOrphans(getContextSafe(), getSettings(), chatDiskFiles);
+  const orphanCount = deletableOrphans.length;
+
+  const cleanupRowHtml =
+    orphanCount > 0
+      ? chatCleanupConfirmOpen
+        ? `<div class="lni-gal-cleanup-confirm">
+             <span>确认清理 ${orphanCount} 张落选废图（不影响已显示与已收藏原图）</span>
+             <div class="lni-gal-cleanup-actions">
+               <button type="button" class="lni-gal-pill" id="lni-gal-cleanup-cancel" ${chatCleanupBusy ? 'disabled' : ''}>取消</button>
+               <button type="button" class="lni-gal-pill is-danger-pill" id="lni-gal-cleanup-confirm" ${chatCleanupBusy ? 'disabled' : ''}>${chatCleanupBusy ? '清理中...' : '确认清理'}</button>
+             </div>
+           </div>`
+        : `<button type="button" class="lni-gal-cleanup-trigger" id="lni-gal-cleanup-open" title="清理未展示且未收藏的历史废图">
+             <i class="fa-regular fa-trash-can"></i>
+             <span>清理落选废图 (${orphanCount})</span>
+           </button>`
+      : '';
+
   return `
-    <div class="lni-gal-sub-line" id="lni-gallery-sub-text">${escapeHtml(summary)}</div>
+    <div class="lni-gal-chat-sub-row">
+      <div class="lni-gal-sub-line" id="lni-gallery-sub-text">${escapeHtml(summary)}</div>
+      ${orphanCount > 0 && !chatCleanupConfirmOpen ? cleanupRowHtml : ''}
+    </div>
+    ${orphanCount > 0 && chatCleanupConfirmOpen ? cleanupRowHtml : ''}
     <div class="lni-gal-pill-strip" data-gal-strip="chat-floors">
       <button type="button" class="lni-gal-pill ${chatFloorFilter === 'all' ? 'is-active' : ''}" data-gal-chat-floor="all">全部楼层</button>
       ${groups
@@ -770,7 +912,9 @@ function renderSingleAgyCardHtml(item, itemIdx, cols, favSet, settings) {
   const imgState = resolveGalleryCardImageState(item);
   const tlLabel = formatAgyCardCornerTag(item);
   const isFav = favSet.has(item.id);
-  const matchedStyle = cols === 1 && item.styleId ? findStyleById(item.styleId, settings) : null;
+  const matchedStyle = (cols === 1 || cols === 2) && item.styleId ? findStyleById(item.styleId, settings) : null;
+  const cachedThumb = !imgState.showPlaceholder && imgState.imgSrc ? getCachedThumbSync(imgState.imgSrc) : null;
+  const displaySrc = cachedThumb || imgState.imgSrc;
 
   return `
     <article class="lni-gal-card" data-agy-id="${escapeHtml(item.id)}" data-gal-list-idx="${itemIdx}">
@@ -778,7 +922,7 @@ function renderSingleAgyCardHtml(item, itemIdx, cols, favSet, settings) {
         ${
           imgState.showPlaceholder
             ? buildUnsyncedPlaceholderHtml(item)
-            : `<img class="lni-gal-thumb" src="${escapeHtml(imgState.imgSrc)}" alt="${escapeHtml(item.titleZh)}" loading="lazy" decoding="async" data-agy-img-id="${escapeHtml(item.id)}" ${imgState.fallbackUrl ? `data-agy-fallback-url="${escapeHtml(imgState.fallbackUrl)}"` : ''} />
+            : `<img class="lni-gal-thumb" src="${escapeHtml(displaySrc)}" data-gal-orig-src="${escapeHtml(imgState.imgSrc)}" alt="${escapeHtml(item.titleZh)}" loading="lazy" decoding="async" data-agy-img-id="${escapeHtml(item.id)}" ${imgState.fallbackUrl ? `data-agy-fallback-url="${escapeHtml(imgState.fallbackUrl)}"` : ''} />
                <span class="lni-gal-corner-tl">${escapeHtml(tlLabel)}</span>
                <span class="lni-gal-corner-tr ${item.engine === 'v5' ? 'is-v5' : 'is-v45'}">${item.engine === 'v5' ? 'V5' : 'V4.5'}</span>
                ${
@@ -821,6 +965,7 @@ function renderChatGalleryBody(groups) {
   const targetExists = hasTarget && groups.some((g) => g.mesId === Number(activeTargetMesId));
 
   currentChatPlaylist = [];
+  currentChatItemsByKey = new Map();
 
   if (groups.length === 0) {
     return `
@@ -860,6 +1005,7 @@ function renderChatGalleryBody(groups) {
         <div class="lni-gal-grid is-cols-${cols}">
           ${g.items
             .map((item) => {
+              currentChatItemsByKey.set(item.key, item);
               const chatIdx = currentChatPlaylist.length;
               currentChatPlaylist.push({
                 src: item.imageUrl,
@@ -868,13 +1014,18 @@ function renderChatGalleryBody(groups) {
                 subtitle: `#${item.mesId} 楼 · ${item.versionBadge} · ${item.engine === 'v5' ? 'V5' : 'V4.5'}`,
                 filename: item.filename,
                 favKey: item.favKey,
+                styleId: item.styleId || '',
+                prompt: item.prompt || '',
+                chatItem: item,
                 rawAgyItem: null,
               });
               const isFav = favSet.has(item.favKey);
+              const cachedThumb = getCachedThumbSync(item.imageUrl);
+              const displaySrc = cachedThumb || item.imageUrl;
               return `
             <article class="lni-gal-card ${item.isCurrent ? 'is-current-ver' : ''}" data-gal-item-key="${escapeHtml(item.key)}">
               <div class="lni-gal-media" data-gal-chat-idx="${chatIdx}" data-gal-preview-url="${escapeHtml(item.imageUrl)}" data-gal-preview-title="${escapeHtml(item.titleZh)}">
-                <img class="lni-gal-thumb" src="${escapeHtml(item.imageUrl)}" alt="${escapeHtml(item.titleZh)}" loading="lazy" decoding="async" />
+                <img class="lni-gal-thumb" src="${escapeHtml(displaySrc)}" data-gal-orig-src="${escapeHtml(item.imageUrl)}" alt="${escapeHtml(item.titleZh)}" loading="lazy" decoding="async" />
                 <span class="lni-gal-corner-tl ${item.isDiskOrphan ? 'is-disk' : item.isCurrent ? 'is-cur' : ''}">${escapeHtml(item.versionBadge)}</span>
                 <span class="lni-gal-corner-tr ${item.engine === 'v5' ? 'is-v5' : 'is-v45'}">${item.isDiskOrphan ? '磁盘' : item.engine === 'v5' ? 'V5' : 'V4.5'}</span>
                 ${
@@ -891,6 +1042,11 @@ function renderChatGalleryBody(groups) {
                   <button type="button" class="lni-gal-act-btn is-fav-btn ${isFav ? 'is-fav' : ''}" data-gal-fav-key="${escapeHtml(item.favKey)}" title="${isFav ? '取消收藏' : '加入收藏'}" aria-label="${isFav ? '取消收藏' : '加入收藏'}">
                     <i class="${isFav ? 'fa-solid' : 'fa-regular'} fa-heart"></i>
                   </button>
+                  ${
+                    !item.isDiskOrphan
+                      ? `<button type="button" class="lni-gal-act-btn is-word" data-gal-chat-prompt-key="${escapeHtml(item.key)}" title="查看提示词或改词重画" aria-label="查看提示词">词</button>`
+                      : ''
+                  }
                   ${
                     !item.isCurrent && !item.isDiskOrphan && item.shotId && Number.isInteger(item.historyIndex)
                       ? `<button type="button" class="lni-gal-act-btn is-accent" data-gal-set-cur="${item.mesId}|${escapeHtml(item.shotId)}|${item.historyIndex}" title="设为当前图" aria-label="设为当前图"><i class="fa-solid fa-check"></i></button>`
@@ -1187,6 +1343,9 @@ function openAgyViewerAtIndex(startIndex) {
     onInspectPrompt: (it) => {
       if (it?.rawAgyItem) openPromptInspector(it.rawAgyItem);
     },
+    onApplyStyle: (it) => {
+      if (it?.styleId) applyStyleFromInspector(it.styleId);
+    },
     onDownload: (it, activeUrl) => {
       triggerDownload(activeUrl || it.src || it.fallbackSrc, it.filename);
     },
@@ -1205,11 +1364,119 @@ function openChatViewerAtIndex(startIndex) {
       syncFavoriteStateInGalleryDom(it.favKey, res.favorited);
       return res;
     },
+    onInspectPrompt: (it) => {
+      if (it?.chatItem) openChatShotInspector(it.chatItem);
+    },
+    onApplyStyle: (it) => {
+      if (it?.styleId) applyStyleFromInspector(it.styleId);
+    },
     onDownload: (it, activeUrl) => {
       triggerDownload(activeUrl || it.src, it.filename);
     },
     onToast: (msg, type, dur) => callbacks.onToast?.(msg, type, dur),
   });
+}
+
+export function openChatShotInspector(item) {
+  if (typeof document === 'undefined' || !item) return;
+  if (!promptOverlayEl || !document.body.contains(promptOverlayEl)) {
+    promptOverlayEl = document.createElement('div');
+    promptOverlayEl.id = 'lni-prompt-inspector-overlay';
+    promptOverlayEl.setAttribute('data-lni-ignore', '1');
+    promptOverlayEl.innerHTML = '<div class="lni-bottom-sheet lni-prompt-sheet"></div>';
+    promptOverlayEl.addEventListener('click', (e) => {
+      if (e.target === promptOverlayEl) promptOverlayEl.hidden = true;
+    });
+    document.body.appendChild(promptOverlayEl);
+  }
+
+  const sheet = promptOverlayEl.querySelector('.lni-bottom-sheet');
+  const matchedStyle = item.styleId ? findStyleById(item.styleId, getSettings()) : null;
+  const metaParts = [
+    `#${item.mesId} 楼`,
+    item.versionBadge || '',
+    item.engine === 'v5' ? 'V5' : 'V4.5',
+    item.seed ? `Seed ${item.seed}` : '',
+    matchedStyle?.name || item.styleName || '',
+  ].filter(Boolean);
+
+  const fullPromptText = item.prompt || item.scenePrompt || '';
+  const negText = item.negativePrompt || '';
+
+  sheet.innerHTML = `
+    <div class="lni-sheet-handle"></div>
+    <div class="lni-sheet-header">
+      <div class="lni-sheet-title-wrap">
+        <div class="lni-sheet-title"><i class="fa-solid fa-code"></i><span>本局分镜提示词与参数</span></div>
+        <div class="lni-sheet-sub">${escapeHtml(metaParts.join(' · '))}</div>
+      </div>
+      <button type="button" id="lni-pi-close" class="lni-icon-close" aria-label="关闭">✕</button>
+    </div>
+    <div class="lni-sheet-body">
+      <div class="lni-card">
+        <div class="lni-card-title"><span>${escapeHtml(stripExcl(item.titleZh || ''))}</span></div>
+        <div class="lni-gal-pi-file">${escapeHtml(item.filename || '')}</div>
+        <div class="lni-field">
+          <label>完整正向提示词</label>
+          <textarea class="lni-textarea lni-gal-pi-textarea" id="lni-pi-prompt" readonly placeholder="暂无提示词记录">${escapeHtml(fullPromptText)}</textarea>
+        </div>
+        ${
+          negText
+            ? `<div class="lni-field">
+                 <label>负面提示词 (UC)</label>
+                 <textarea class="lni-textarea" id="lni-pi-neg" readonly>${escapeHtml(negText)}</textarea>
+               </div>`
+            : ''
+        }
+        <div class="lni-btn-row">
+          <button type="button" class="lni-btn lni-btn-primary" id="lni-pi-copy">
+            <i class="fa-regular fa-copy"></i>
+            <span>复制完整提示词</span>
+          </button>
+          ${
+            item.shotRef && typeof callbacks.onOpenShotEditor === 'function'
+              ? `<button type="button" class="lni-btn lni-btn-accent-soft" id="lni-pi-edit-shot">
+                   <i class="fa-solid fa-pen-to-square"></i>
+                   <span>分区改词重画</span>
+                 </button>`
+              : ''
+          }
+          ${
+            matchedStyle
+              ? `<button type="button" class="lni-btn" id="lni-pi-apply-style" data-style-id="${escapeHtml(matchedStyle.id)}">
+                   <i class="fa-solid fa-palette"></i>
+                   <span>套用画风</span>
+                 </button>`
+              : ''
+          }
+        </div>
+      </div>
+    </div>
+  `;
+
+  sheet.querySelector('#lni-pi-close')?.addEventListener('click', () => {
+    promptOverlayEl.hidden = true;
+  });
+  sheet.querySelector('#lni-pi-copy')?.addEventListener('click', async () => {
+    if (!fullPromptText) {
+      callbacks.onToast?.('该记录暂无可复制的提示词', 'warn');
+      return;
+    }
+    const ok = await copyTextSafe(fullPromptText);
+    callbacks.onToast?.(ok ? '已复制完整提示词' : '当前环境无法自动复制，请长按文本框手动复制', ok ? 'ok' : 'warn');
+  });
+  sheet.querySelector('#lni-pi-apply-style')?.addEventListener('click', () => {
+    if (matchedStyle) {
+      applyStyleFromInspector(matchedStyle.id);
+    }
+  });
+  sheet.querySelector('#lni-pi-edit-shot')?.addEventListener('click', () => {
+    promptOverlayEl.hidden = true;
+    closeGalleryDrawer();
+    callbacks.onOpenShotEditor?.({ mesId: item.mesId, shot: item.shotRef });
+  });
+
+  promptOverlayEl.hidden = false;
 }
 
 function scrollToChatFloor(mesId, { smooth = false } = {}) {
@@ -1323,7 +1590,8 @@ export function openPromptInspector(item) {
   promptOverlayEl.hidden = false;
 }
 
-function handleBodyScroll() {
+function applyBodyScrollUpdate() {
+  scrollRafId = null;
   if (!galleryOverlayEl || galleryOverlayEl.hidden) return;
   const bodyEl = galleryOverlayEl.querySelector('#lni-gallery-body');
   if (!bodyEl) return;
@@ -1334,24 +1602,41 @@ function handleBodyScroll() {
   }
 
   const curTop = bodyEl.scrollTop;
-  const delta = curTop - lastBodyScrollTop;
+  const now = Date.now();
+  if (now < stickyToggleLockUntil) {
+    lastBodyScrollTop = curTop;
+    return;
+  }
 
-  if (curTop <= 16) {
+  const delta = curTop - lastBodyScrollTop;
+  if (curTop <= 12) {
     if (!stickyManualCollapsed && stickyCollapsed) {
+      stickyToggleLockUntil = now + 220;
       setStickyCollapsed(false);
     }
-  } else if (curTop > 56 && delta > 26) {
+  } else if (curTop > 96 && delta > 36) {
     if (!stickyCollapsed) {
+      stickyToggleLockUntil = now + 220;
       setStickyCollapsed(true);
     }
-  } else if (delta < -22) {
+  } else if (delta < -36) {
     stickyManualCollapsed = false;
     if (stickyCollapsed) {
+      stickyToggleLockUntil = now + 220;
       setStickyCollapsed(false);
     }
   }
 
   lastBodyScrollTop = curTop;
+}
+
+function handleBodyScroll() {
+  if (scrollRafId) return;
+  if (typeof requestAnimationFrame === 'function') {
+    scrollRafId = requestAnimationFrame(applyBodyScrollUpdate);
+  } else {
+    applyBodyScrollUpdate();
+  }
 }
 
 function ensureGalleryShell() {
@@ -1560,6 +1845,42 @@ function bindAgyPillsEvents(pillsHost) {
 }
 
 function bindChatStickyEvents(stickyBar) {
+  stickyBar?.querySelector('#lni-gal-cleanup-open')?.addEventListener('click', () => {
+    chatCleanupConfirmOpen = true;
+    renderGallery({ resetScroll: false });
+  });
+
+  stickyBar?.querySelector('#lni-gal-cleanup-cancel')?.addEventListener('click', () => {
+    chatCleanupConfirmOpen = false;
+    renderGallery({ resetScroll: false });
+  });
+
+  stickyBar?.querySelector('#lni-gal-cleanup-confirm')?.addEventListener('click', async () => {
+    if (chatCleanupBusy) return;
+    const orphans = collectDeletableChatDiskOrphans(getContextSafe(), getSettings(), chatDiskFiles);
+    if (orphans.length === 0) {
+      chatCleanupConfirmOpen = false;
+      renderGallery({ resetScroll: false });
+      return;
+    }
+    chatCleanupBusy = true;
+    renderGallery({ resetScroll: false });
+    try {
+      const res = await deleteChatDiskOrphans(orphans);
+      chatCleanupConfirmOpen = false;
+      if (res.unsupported && res.deletedCount === 0) {
+        callbacks.onToast?.('当前宿主暂不支持直接删图接口，已保留本地文件', 'info');
+      } else if (res.deletedCount > 0) {
+        callbacks.onToast?.(`已清理 ${res.deletedCount} 张落选废图`, 'ok');
+      } else {
+        callbacks.onToast?.('未清理到可删除的废图文件', 'info');
+      }
+    } finally {
+      chatCleanupBusy = false;
+      renderGallery({ resetScroll: false });
+    }
+  });
+
   stickyBar?.querySelectorAll('[data-gal-chat-floor]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const raw = btn.getAttribute('data-gal-chat-floor');
@@ -1664,6 +1985,37 @@ function bindGalleryCardEvents(rootEl) {
       const found = getLoadedAgyTrialsCatalog().find((it) => it.id === id);
       if (found) openPromptInspector(found);
     });
+  });
+
+  rootEl.querySelectorAll('[data-gal-chat-prompt-key]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const key = btn.getAttribute('data-gal-chat-prompt-key');
+      const found = key ? currentChatItemsByKey.get(key) : null;
+      if (found) openChatShotInspector(found);
+    });
+  });
+
+  rootEl.querySelectorAll('img[data-gal-orig-src]').forEach((img) => {
+    const origSrc = img.getAttribute('data-gal-orig-src') || '';
+    if (!origSrc) return;
+    if (!String(img.src || '').startsWith('data:image/')) {
+      void getCachedThumb(origSrc).then((cached) => {
+        if (cached && img.getAttribute('data-gal-orig-src') === origSrc) {
+          img.src = cached;
+        }
+      });
+      img.addEventListener(
+        'load',
+        () => {
+          if (!String(img.src || '').startsWith('data:image/')) {
+            enqueueIdleThumbTask(origSrc, img);
+          }
+        },
+        { once: true }
+      );
+    }
   });
 
   rootEl.querySelectorAll('img[data-agy-img-id]').forEach((img) => {
@@ -1823,6 +2175,7 @@ function renderGallery({ resetScroll = false, scrollTargetMesId = null } = {}) {
   const prevScrollTop = bodyEl.scrollTop;
 
   if (activeSource === 'chat') {
+    chatRenderCount += 1;
     disconnectInfiniteObserver();
     const groups = collectChatGalleryGroups(ctx, settings, chatDiskFiles);
     stickyBar.innerHTML = renderChatStickyBar(groups);
@@ -1863,14 +2216,46 @@ async function ensureAgyVaultLoaded(fetchImpl = globalThis.fetch) {
   }
 }
 
-async function refreshChatDiskFiles(targetMesIdToAnchor = null) {
+export async function refreshChatDiskFiles(
+  targetMesIdToAnchor = null,
+  fetchImpl = globalThis.fetch
+) {
   const ctx = getContextSafe();
+  const settings = getSettings();
   const folder = sanitizeFolderName(getCurrentCharacterName(ctx));
-  if (!folder) return;
-  const res = await listServerImages(folder, ctx);
-  if (!res.ok) return;
+  if (!folder) return false;
+  const res = await listServerImages(folder, ctx, fetchImpl);
+  if (!res.ok) return false;
+
+  const prevGroups = collectChatGalleryGroups(ctx, settings, chatDiskFiles);
+  const prevNames = new Set();
+  for (const g of prevGroups) {
+    for (const it of g.items) {
+      if (it.filename) prevNames.add(it.filename);
+    }
+  }
+  const prevOrphanCount = collectDeletableChatDiskOrphans(ctx, settings, chatDiskFiles).length;
+
   chatDiskCacheFolder = folder;
   chatDiskFiles = res.files;
+
+  const nextGroups = collectChatGalleryGroups(ctx, settings, chatDiskFiles);
+  let hasNewOrphan = false;
+  for (const g of nextGroups) {
+    for (const it of g.items) {
+      if (it.filename && !prevNames.has(it.filename)) {
+        hasNewOrphan = true;
+        break;
+      }
+    }
+    if (hasNewOrphan) break;
+  }
+  const nextOrphanCount = collectDeletableChatDiskOrphans(ctx, settings, chatDiskFiles).length;
+
+  if (!hasNewOrphan && nextOrphanCount === prevOrphanCount) {
+    return false;
+  }
+
   if (galleryOverlayEl && !galleryOverlayEl.hidden && activeSource === 'chat') {
     const shouldScrollTarget =
       targetMesIdToAnchor !== null &&
@@ -1881,7 +2266,9 @@ async function refreshChatDiskFiles(targetMesIdToAnchor = null) {
       resetScroll: false,
       scrollTargetMesId: shouldScrollTarget ? targetMesIdToAnchor : null,
     });
+    return true;
   }
+  return false;
 }
 
 async function probeAgySyncedFilesOnce() {

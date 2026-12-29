@@ -11,11 +11,16 @@ import {
   DIRECTOR_PRESETS,
   findStyleById,
   getSettings,
+  getSortedStyles,
   hydrateSettings,
   isGalleryFavorited,
+  isStylePinned,
+  recordStyleUsage,
+  resolveDirectorRuntime,
   resolveStylePreviewUrl,
   saveSettings,
   toggleGalleryFavorite,
+  toggleStylePin,
 } from '../src/config.js';
 import {
   buildDirectorMessages,
@@ -25,6 +30,7 @@ import {
   pruneContradictoryCharNeg,
   purifyAndIndexFloorProse,
   requestDirectorLlm,
+  resolveEffectiveShotCount,
   sanitizeGeneratedScenePrompt,
 } from '../src/director.js';
 import {
@@ -63,6 +69,8 @@ import {
 import {
   applyStyleFromInspector,
   collectChatGalleryGroups,
+  collectDeletableChatDiskOrphans,
+  deleteChatDiskOrphans,
   filterAgyCatalog,
   formatStyleFilterChipLabel,
   getGalleryStateForTest,
@@ -70,6 +78,7 @@ import {
   normalizeAgyModelKey,
   openGalleryDrawer,
   openPromptInspector,
+  refreshChatDiskFiles,
   renderAgyPillsHtml,
   resetGalleryStateForTest,
   resolveGalleryCardImageState,
@@ -83,31 +92,71 @@ import {
   stepFloatingViewerForTest,
   toggleFloatingViewerHudForTest,
   toggleFloatingViewerSlideshowForTest,
+  triggerFloatingViewerApplyStyleForTest,
   triggerFloatingViewerFavForTest,
   triggerFloatingViewerPromptForTest,
 } from '../src/floating_viewer.js';
 import {
+  appendShotsForFloor,
   buildFloorViewerPlaylist,
+  cancelAllFloorGenerations,
+  cancelFloorGeneration,
+  generateForFloor,
+  getFloorSwipeRecord,
   initFloorRenderer,
+  mountFloorIllustrations,
+  redrawSingleShot,
+  resolveStyleForPlannedShot,
   syncFloorButton,
 } from '../src/floor_renderer.js';
 import {
+  buildExportStylePackJson,
   buildStyleCardFromExternalItem,
+  buildStyleCardFromV940Item,
   filterExternalVaultItems,
+  filterV45CleanVaultItems,
   formatStyleBadgeForDisplay,
   getExternalVaultStateForTest,
+  getV45CleanVaultStateForTest,
+  importStylePackFromJsonText,
   loadExternalStringVault,
+  loadV45CleanVault,
   mountExtensionSettingsSummary,
+  openShotPromptEditor,
   openWorkbenchDrawer,
+  parseImportedStylePackJson,
   renderWorkbenchContent,
   resetExternalVaultCacheForTest,
+  resetV45CleanVaultCacheForTest,
   showToast,
   syncWorkbenchFullscreenState,
 } from '../src/ui_drawer.js';
 import {
+  getTopBarButtonStateForTest,
+  initTopBarButton,
+  openNativeFormattingDrawer,
+  resetTopBarButtonForTest,
+  syncTopBarBusyState,
+  syncTopBarButton,
+} from '../src/top_bar_button.js';
+import {
+  clearThumbCacheForTest,
+  getCachedThumb,
+  getCachedThumbSync,
+  getThumbCacheStatsForTest,
+  putCachedThumb,
+} from '../src/thumb_cache.js';
+import {
   extractFirstPngFromZipOrRaw,
   extractStyleCardFromNaiPng,
 } from '../src/zip_png.js';
+
+globalThis.__LNI_TEST_NO_AUTO_BOOTSTRAP__ = true;
+import {
+  handleCharacterMessageRendered,
+  handleMessageReceived,
+  resetFreshGeneratedMesIdsForTest,
+} from '../index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -281,13 +330,13 @@ async function runAllTests() {
     }
   }
 
-  console.log('[2/16] Built-in 54 style presets (16 original + 38 zero-Anlas) & V4.5 fallback pairing...');
-  assert.equal(BUILTIN_STYLES.length, 54);
+  console.log('[2/25] Built-in 70 style presets (16 original + 38 zero-Anlas + 16 doujin masters) & V4.5 fallback pairing...');
+  assert.equal(BUILTIN_STYLES.length, 70);
   assert.equal(BUILTIN_STYLES[0].id, 'takaki-v5-porcelain');
   assert.equal(BUILTIN_STYLES[1].id, 'takaki-v45-gloss');
-  assert.equal(DIRECTOR_PRESETS.length, 5);
+  assert.equal(DIRECTOR_PRESETS.length, 8);
   const seenStyleIds = new Set();
-  const validCategories = new Set(['erotic', 'illust', 'cinema']);
+  const validCategories = new Set(['erotic', 'illust', 'cinema', 'doujin_masters']);
   for (const style of BUILTIN_STYLES) {
     assert.equal(seenStyleIds.has(style.id), false, `Duplicate style id: ${style.id}`);
     seenStyleIds.add(style.id);
@@ -412,12 +461,12 @@ async function runAllTests() {
   const sseOut = parseSsePayload(mockSse);
   assert.deepEqual(JSON.parse(sseOut), { shots: [{ shotIndex: 1, scenePrompt: '1girl' }] });
 
-  console.log('[8/18] v1.6.0 manifest branding, settings defaults & hydrateSettings boundary fallback...');
+  console.log('[8/25] v1.7.0 manifest branding, settings defaults & hydrateSettings boundary fallback...');
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'manifest.json'), 'utf8'));
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   assert.equal(manifest.display_name, '🎨 CN的文生图插件');
-  assert.equal(manifest.version, '1.6.0');
-  assert.equal(pkg.version, '1.6.0');
+  assert.equal(manifest.version, '1.7.0');
+  assert.equal(pkg.version, '1.7.0');
 
   assert.equal(DEFAULT_SETTINGS.cardGlassStyle, 'frost_a');
   assert.equal(DEFAULT_SETTINGS.showCardEngineToggle, false);
@@ -676,6 +725,11 @@ async function runAllTests() {
         this.children.push(child);
         return child;
       }
+      append(...nodes) {
+        for (const n of nodes) {
+          if (n && typeof n === 'object') this.appendChild(n);
+        }
+      }
       insertBefore(node, refNode) {
         if (node.parentNode) node.parentNode.removeChild(node);
         node.parentNode = this;
@@ -699,22 +753,68 @@ async function runAllTests() {
       remove() {
         if (this.parentNode) this.parentNode.removeChild(this);
       }
+      insertAdjacentElement(pos, el) {
+        if (!this.parentNode) return el;
+        const idx = this.parentNode.children.indexOf(this);
+        if (pos === 'afterend') {
+          if (el.parentNode) el.parentNode.removeChild(el);
+          el.parentNode = this.parentNode;
+          this.parentNode.children.splice(idx + 1, 0, el);
+        }
+        return el;
+      }
       contains(target) {
         if (target === this) return true;
         return this.children.some((c) => c.contains(target));
       }
-      addEventListener(type, fn) {
+      addEventListener(type, fn, capture = false) {
+        const isCap = typeof capture === 'boolean' ? capture : Boolean(capture?.capture);
         if (!this.listeners.has(type)) this.listeners.set(type, []);
-        this.listeners.get(type).push(fn);
+        this.listeners.get(type).push({ fn, capture: isCap });
+      }
+      removeEventListener(type, fn, capture = false) {
+        const isCap = typeof capture === 'boolean' ? capture : Boolean(capture?.capture);
+        const list = this.listeners.get(type);
+        if (!list) return;
+        this.listeners.set(
+          type,
+          list.filter((entry) => !(entry.fn === fn && entry.capture === isCap))
+        );
+      }
+      click() {
+        this.dispatchEvent({
+          type: 'click',
+          target: this,
+          preventDefault() {},
+          stopPropagation() {},
+          stopImmediatePropagation() {
+            this._stoppedImmediate = true;
+          },
+        });
       }
       dispatchEvent(evt) {
         const list = this.listeners.get(evt.type) || [];
-        for (const fn of list) {
-          fn(evt);
+        const ordered = [
+          ...list.filter((e) => e.capture),
+          ...list.filter((e) => !e.capture),
+        ];
+        if (!evt.stopImmediatePropagation) {
+          evt.stopImmediatePropagation = () => {
+            evt._stoppedImmediate = true;
+          };
+        }
+        for (const entry of ordered) {
+          if (evt._stoppedImmediate) break;
+          entry.fn(evt);
         }
       }
       matchesSimple(sel) {
         const s = sel.trim();
+        if (!s) return false;
+        const compoundAttr = s.match(/^([#.][a-zA-Z0-9_-]+)\[([a-zA-Z0-9_-]+)="([^"]*)"\]$/);
+        if (compoundAttr) {
+          return this.matchesSimple(compoundAttr[1]) && this.getAttribute(compoundAttr[2]) === compoundAttr[3];
+        }
         if (s.startsWith('#')) return this.id === s.slice(1);
         if (s.startsWith('.')) return this.classList.contains(s.slice(1));
         const attrEq = s.match(/^\[([a-zA-Z0-9_-]+)="([^"]*)"\]$/);
@@ -797,7 +897,7 @@ async function runAllTests() {
     const busA = getTopStatusBus();
     const busB = getTopStatusBus();
     assert.strictEqual(busA, busB, 'Top status bus must be an idempotent singleton');
-    assert.equal(busA.version, 1);
+    assert.equal(busA.version, 2);
 
     // Add out of order: slot 3 -> slot 1 -> slot 2
     setSlot('cortex_comment', {
@@ -864,12 +964,35 @@ async function runAllTests() {
     assert.equal(dock.hidden, true);
     assert.equal(dock.style.display, 'none');
 
-    // Verify all 3 repos ship byte-identical top_status_bus.js
-    const busNai = fs.readFileSync(path.join(ROOT_DIR, 'src/top_status_bus.js'), 'utf8');
-    const busSigea = fs.readFileSync(path.resolve(ROOT_DIR, '../Sigea-world/modules/top_status_bus.js'), 'utf8');
-    const busVde = fs.readFileSync(path.resolve(ROOT_DIR, '../Vanessa-Desire-Engine/modules/top_status_bus.js'), 'utf8');
-    assert.equal(busNai, busSigea, 'Sigea-world top_status_bus.js must match byte-for-byte');
-    assert.equal(busNai, busVde, 'Vanessa-Desire-Engine top_status_bus.js must match byte-for-byte');
+    // Verify v2 bus onCancel stop button & seamless upgrade from v1 bus slots
+    let topBusCancelled = false;
+    setSlot('nai', {
+      order: 1,
+      theme: 'amber',
+      fullText: '#12 楼 · 正在绘制',
+      mediumText: '#12 生图',
+      compactText: '#12生图 1/6',
+      badge: '1/6',
+      onCancel: () => {
+        topBusCancelled = true;
+      },
+    });
+    const topStopBtn = dock.children[0].querySelector('.ltsb-stop-btn');
+    assert.ok(topStopBtn && topStopBtn.hidden === false, 'Top status bus stop button must be visible when onCancel is provided');
+    topStopBtn.click();
+    assert.equal(topBusCancelled, true, 'Clicking top status bus stop button must invoke onCancel');
+    clearSlot('nai');
+    assert.equal(dock.getAttribute('data-count'), '0');
+
+    // Simulate v1 bus from Sigea/VDE being seamlessly upgraded by v2 without losing active slots
+    globalThis.__LUKER_TOP_STATUS_BAR__ = {
+      version: 1,
+      getSlots: () => [{ slotId: 'cortex_comment', order: 3, theme: 'matrix', fullText: 'v1 slot', badge: 'V1' }],
+    };
+    const upgradedBus = getTopStatusBus();
+    assert.equal(upgradedBus.version, 2);
+    assert.equal(upgradedBus.getSlots().some((s) => s.slotId === 'cortex_comment'), true);
+    upgradedBus.clearSlot('cortex_comment');
 
     console.log('[10/15] v4_multi_char (default) vs Classic vs AGY 5-slot weighted assembly & multi-girl UC exemption...');
     assert.equal(DEFAULT_SETTINGS.schemaVersion, 2);
@@ -1358,7 +1481,8 @@ async function runAllTests() {
         const webpFile = path.join(ROOT_DIR, 'assets', 'style-previews', `${s.id}.webp`);
         assert.equal(fs.existsSync(webpFile), true, `Missing style preview WebP asset: ${s.id}.webp`);
         const webpBuf = fs.readFileSync(webpFile);
-        assert.ok(webpBuf.length > 10000, `Style preview WebP too small for ${s.id}`);
+        const minSize = s.category === 'doujin_masters' ? 5000 : 10000;
+        assert.ok(webpBuf.length > minSize, `Style preview WebP too small for ${s.id}: ${webpBuf.length}`);
         assert.equal(webpBuf.subarray(0, 4).toString('ascii'), 'RIFF');
         assert.equal(webpBuf.subarray(8, 12).toString('ascii'), 'WEBP');
       } else {
@@ -1860,8 +1984,8 @@ async function runAllTests() {
       throw new Error(`Unsupported WebP chunk: ${chunk}`);
     }
 
-    assert.equal(BUILTIN_STYLES.length, 54);
-    assert.equal(BUNDLED_PREVIEW_STYLE_IDS.size, 54, 'All 54 built-in styles must have bundled previews');
+    assert.equal(BUILTIN_STYLES.length, 70);
+    assert.equal(BUNDLED_PREVIEW_STYLE_IDS.size, 70, 'All 70 built-in styles must have bundled previews');
     for (const s of BUILTIN_STYLES) {
       assert.equal(BUNDLED_PREVIEW_STYLE_IDS.has(s.id), true, `Missing style in BUNDLED_PREVIEW_STYLE_IDS: ${s.id}`);
       const wp = path.join(ROOT_DIR, 'assets', 'style-previews', `${s.id}.webp`);
@@ -1869,7 +1993,11 @@ async function runAllTests() {
       const buf = fs.readFileSync(wp);
       assert.ok(buf.length > 5000, `WebP preview <= 5000 bytes for ${s.id}`);
       const dims = readWebpDimensions(buf);
-      assert.deepEqual(dims, { width: 480, height: 702 }, `WebP preview dimensions mismatch for ${s.id}`);
+      if (s.category === 'doujin_masters') {
+        assert.equal(dims.width, 240, `Doujin master preview width must be 240 for ${s.id}, got ${dims.width}`);
+      } else {
+        assert.deepEqual(dims, { width: 480, height: 702 }, `WebP preview dimensions mismatch for ${s.id}`);
+      }
     }
 
     // 2) Multi-dimensional filtering: keyword, theme (T1-T3), model normalization, styleId linkage
@@ -2233,12 +2361,702 @@ async function runAllTests() {
     assert.equal(floorPlaylist[0].favKey, 'chat:lni_f1_s0_1_1001.png');
     assert.equal(floorPlaylist[0].subtitle, '#1 楼 · V5');
 
-    for (const rel of ['src/floating_viewer.js', 'src/gallery_drawer.js', 'src/ui_drawer.js', 'src/config.js', 'src/floor_renderer.js']) {
+    for (const rel of [
+      'index.js',
+      'src/floating_viewer.js',
+      'src/gallery_drawer.js',
+      'src/ui_drawer.js',
+      'src/config.js',
+      'src/floor_renderer.js',
+      'src/director.js',
+      'src/nai_client.js',
+      'src/top_bar_button.js',
+      'src/thumb_cache.js',
+      'src/top_status_bus.js',
+    ]) {
       const txt = fs.readFileSync(path.join(ROOT_DIR, rel), 'utf8');
       const cnExclHits = txt.match(/(['"`])[^'"`\n]*[\u4e00-\u9fff][^'"`\n]*[!\uff01][^'"`\n]*\1/g) || [];
       assert.equal(cnExclHits.length, 0, `Forbidden exclamation mark in UI copy of ${rel}: ${cnExclHits.join(', ')}`);
     }
 
+    // =========================================================================
+    // v1.7.0 COMPREHENSIVE TEST SUITES [19/25] .. [25/25]
+    // =========================================================================
+
+    console.log('[19/25] v1.7.0 #0 floor / first_message anti-misfire & opt-in autoTriggerFirstMes...');
+    resetFreshGeneratedMesIdsForTest();
+    const firstMesChat = [
+      { is_user: false, name: 'Grace', swipe_id: 0, mes: '开场白第一段，微风拂过长廊。' },
+      { is_user: true, mes: '你好。' },
+      { is_user: false, name: 'Grace', swipe_id: 0, mes: '第二楼正文，她抬头望来。' },
+    ];
+    const sharedV17ExtSettings = {};
+    globalThis.SillyTavern = {
+      getContext: () => ({
+        chat: firstMesChat,
+        characterId: 0,
+        characters: [{ name: 'Grace', avatar: 'Grace.png' }],
+        extensionSettings: sharedV17ExtSettings,
+        saveSettingsDebounced: () => {},
+        saveChatDebounced: () => {},
+      }),
+    };
+    saveSettings({ ...DEFAULT_SETTINGS, enabled: true, autoTrigger: true, autoTriggerFirstMes: false });
+    assert.equal(DEFAULT_SETTINGS.autoTriggerFirstMes, false);
+
+    const triggeredFloors = [];
+    const mockGenTrigger = async (id) => {
+      triggeredFloors.push(id);
+    };
+    handleMessageReceived(0, 'first_message');
+    handleCharacterMessageRendered(0, 'first_message', { generateFn: mockGenTrigger });
+    handleMessageReceived(0, '');
+    handleCharacterMessageRendered(0, '', { generateFn: mockGenTrigger });
+    assert.deepEqual(triggeredFloors, [], '#0 floor & first_message must NEVER auto-trigger when autoTriggerFirstMes is false');
+
+    // Normal #2 floor triggers as expected
+    handleMessageReceived(2, 'normal');
+    handleCharacterMessageRendered(2, 'normal', { generateFn: mockGenTrigger });
+    assert.deepEqual(triggeredFloors, [2]);
+
+    // When autoTriggerFirstMes is explicitly enabled, #0 triggers cleanly
+    saveSettings({ ...getSettings(), autoTriggerFirstMes: true });
+    handleMessageReceived(0, 'first_message');
+    handleCharacterMessageRendered(0, 'first_message', { generateFn: mockGenTrigger });
+    assert.deepEqual(triggeredFloors, [2, 0]);
+
+    console.log('[20/25] v1.7.0 1..8 shots, auto word-count mode, dual-wave split, AbortController stop, append & carousel...');
+    assert.equal(hydrateSettings({ imagesPerFloor: 8 }).imagesPerFloor, 8);
+    assert.equal(hydrateSettings({ imagesPerFloor: 15 }).imagesPerFloor, 8);
+    assert.equal(hydrateSettings({ imagesPerFloorMode: 'auto', autoMaxImagesPerFloor: 7 }).imagesPerFloorMode, 'auto');
+    assert.equal(hydrateSettings({ imagesPerFloorMode: 'auto', autoMaxImagesPerFloor: 7 }).autoMaxImagesPerFloor, 7);
+
+    // resolveEffectiveShotCount auto mode: ~550 chars/shot capped by paragraphCount & autoMaxImagesPerFloor
+    assert.equal(resolveEffectiveShotCount('甲'.repeat(400), 5, { imagesPerFloorMode: 'auto', autoMaxImagesPerFloor: 6 }), 1);
+    assert.equal(resolveEffectiveShotCount('甲'.repeat(1650), 5, { imagesPerFloorMode: 'auto', autoMaxImagesPerFloor: 6 }), 3);
+    assert.equal(resolveEffectiveShotCount('甲'.repeat(5000), 10, { imagesPerFloorMode: 'auto', autoMaxImagesPerFloor: 6 }), 6);
+    assert.equal(resolveEffectiveShotCount('甲'.repeat(5000), 3, { imagesPerFloorMode: 'auto', autoMaxImagesPerFloor: 8 }), 3);
+
+    // Dual-wave split for 6 shots across 6 paragraphs
+    const sixParaText = [
+      '第一段清晨薄雾笼罩庭院石阶。',
+      '第二段她挽起长发走向长桌前。',
+      '第三段茶杯升起袅袅热气与微光。',
+      '第四段午后细雨敲打高耸落地窗。',
+      '第五段烛火在室内摇曳映照侧脸。',
+      '第六段夜色沉静两人在壁炉旁低语。',
+    ].join('\n\n');
+    const wavePrompts = [];
+    const mockDualWaveFetch = async (_url, opts) => {
+      const body = JSON.parse(opts.body);
+      const userContext = body.messages[1].content;
+      wavePrompts.push(userContext);
+      const isSecondWave = userContext.includes('[P4]');
+      const baseP = isSecondWave ? 4 : 1;
+      const shots = [0, 1, 2].map((off) => ({
+        shotIndex: off + 1,
+        stageLabel: `阶段 ${baseP + off}`,
+        titleZh: `段落 ${baseP + off} 定格`,
+        paragraphIndex: baseP + off,
+        anchorText: '',
+        orientation: 'portrait',
+        isExplicit: off === 2,
+        cameraAndScene: `medium shot, 1girl, solo, room ${baseP + off}`,
+        characters: [{ caption: '1girl, silver hair, white dress', neg: 'beard' }],
+        sceneNeg: 'extra people',
+      }));
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        text: async () => JSON.stringify({ choices: [{ message: { content: JSON.stringify({ shots }) } }] }),
+      };
+    };
+    const dualWaveRes = await planFloorShots({
+      mesText: sixParaText,
+      mesId: 2,
+      shotCount: 6,
+      settings: {
+        ...DEFAULT_SETTINGS,
+        llmBaseUrl: 'https://your-llm-endpoint.example/v1',
+        llmApiKey: 'test_key',
+        _waveDelayMs: 5,
+      },
+      fetchImpl: mockDualWaveFetch,
+    });
+    assert.equal(wavePrompts.length, 2, '5..8 shots must execute dual-wave director planning');
+    assert.equal(wavePrompts[0].includes('[P1]') && !wavePrompts[0].includes('[P4]'), true, 'Wave 1 covers P1..P3');
+    assert.equal(wavePrompts[1].includes('[P4]') && wavePrompts[1].includes('[P6]'), true, 'Wave 2 preserves real [P4]..[P6] indices');
+    assert.equal(dualWaveRes.shots.length, 6);
+    assert.deepEqual(dualWaveRes.shots.map((s) => s.shotIndex), [1, 2, 3, 4, 5, 6]);
+    assert.deepEqual(dualWaveRes.shots.map((s) => s.paragraphIndex), [1, 2, 3, 4, 5, 6]);
+
+    // AbortController stop mid-generation preserves already generated shot & emits calm toast
+    const abortChat = [
+      { is_user: true, mes: '开始' },
+      { is_user: false, name: 'Grace', swipe_id: 0, mes: sixParaText },
+    ];
+    const abortToasts = [];
+    globalThis.SillyTavern = {
+      getContext: () => ({
+        chat: abortChat,
+        characterId: 0,
+        characters: [{ name: 'Grace', avatar: 'Grace.png' }],
+        extensionSettings: sharedV17ExtSettings,
+        saveSettingsDebounced: () => {},
+        saveChatDebounced: () => {},
+      }),
+    };
+    initFloorRenderer({
+      onToast: (msg, type) => abortToasts.push({ msg, type }),
+    });
+    saveSettings({
+      ...DEFAULT_SETTINGS,
+      llmBaseUrl: 'https://your-llm-endpoint.example/v1',
+      llmApiKey: 'test_key',
+      naiBaseUrl: 'https://api.novelai.net',
+      naiApiKey: 'test_ascii_key_001',
+      enginePolicy: 'v45_only',
+      imagesPerFloor: 3,
+      imagesPerFloorMode: 'fixed',
+      explicitAutoStyleEnabled: true,
+      explicitStyleId: 'ba01-ratatatat74-v45',
+      activeStyleId: 'takaki-v45-gloss',
+    });
+
+    let naiGenCalls = 0;
+    const seenNaiModelsOrPrompts = [];
+    const mockAbortableFetch = async (url, opts) => {
+      const u = String(url);
+      if (u.includes('/chat/completions')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          text: async () =>
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      shots: [
+                        {
+                          shotIndex: 1,
+                          stageLabel: '日常起势',
+                          titleZh: '清晨石阶',
+                          paragraphIndex: 1,
+                          anchorText: '清晨薄雾笼罩庭院石阶',
+                          orientation: 'portrait',
+                          isExplicit: false,
+                          cameraAndScene: '1girl, solo, courtyard',
+                          characters: [{ caption: '1girl, silver hair', neg: '' }],
+                          sceneNeg: '',
+                        },
+                        {
+                          shotIndex: 2,
+                          stageLabel: '升温亲密',
+                          titleZh: '烛火微光',
+                          paragraphIndex: 3,
+                          anchorText: '茶杯升起袅袅热气',
+                          orientation: 'portrait',
+                          isExplicit: true,
+                          cameraAndScene: '1girl, solo, bedroom, nsfw',
+                          characters: [{ caption: '1girl, silver hair, blush', neg: '' }],
+                          sceneNeg: '',
+                        },
+                        {
+                          shotIndex: 3,
+                          stageLabel: '尾声',
+                          titleZh: '壁炉低语',
+                          paragraphIndex: 6,
+                          anchorText: '壁炉旁低语',
+                          orientation: 'portrait',
+                          isExplicit: false,
+                          cameraAndScene: '1girl, solo, fireplace',
+                          characters: [{ caption: '1girl, silver hair', neg: '' }],
+                          sceneNeg: '',
+                        },
+                      ],
+                    }),
+                  },
+                },
+              ],
+            }),
+        };
+      }
+      if (u.includes('/ai/generate-image')) {
+        naiGenCalls += 1;
+        seenNaiModelsOrPrompts.push(JSON.parse(opts.body).input);
+        if (naiGenCalls === 2) {
+          // Cancel during shot 2 before shot 3 runs
+          cancelFloorGeneration(1, { silent: false });
+          const err = new Error('Aborted');
+          err.name = 'AbortError';
+          throw err;
+        }
+        return {
+          ok: true,
+          status: 200,
+          arrayBuffer: async () => rawPng.buffer.slice(rawPng.byteOffset, rawPng.byteOffset + rawPng.byteLength),
+        };
+      }
+      if (u.includes('/api/images/upload')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ path: `/user/images/Grace/lni_f1_s0_${naiGenCalls}_200${naiGenCalls}.png` }),
+        };
+      }
+      return { ok: false, status: 404, text: async () => '' };
+    };
+
+    const abortedRec = await generateForFloor(1, { fetchImpl: mockAbortableFetch });
+    assert.equal(abortedRec.shots.length, 1, 'Stopping mid-floor must preserve already completed shot #1');
+    assert.equal(naiGenCalls, 2, 'Shot #3 must NOT start after abort');
+    assert.equal(
+      abortToasts.some((t) => t.type === 'info' && t.msg.includes('保留本楼已生成的 1 张插图')),
+      true,
+      'User stop must emit calm info toast instead of error toast'
+    );
+    assert.equal(abortToasts.some((t) => t.type === 'error'), false);
+
+    // appendShotsForFloor adds new shot without losing existing shot #1 + sends excludeParagraphIndices
+    let appendPromptCaptured = '';
+    let appendNaiSeq = 10;
+    const mockAppendFetch = async (url, opts) => {
+      const u = String(url);
+      if (u.includes('/chat/completions')) {
+        appendPromptCaptured = JSON.parse(opts.body).messages[3].content;
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          text: async () =>
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      shots: [
+                        {
+                          shotIndex: 1,
+                          stageLabel: '追加亲密镜',
+                          titleZh: '追加高潮定格',
+                          paragraphIndex: 1,
+                          anchorText: '清晨薄雾笼罩庭院石阶',
+                          orientation: 'portrait',
+                          isExplicit: true,
+                          cameraAndScene: '1girl, solo, intimate bedroom, nsfw',
+                          characters: [{ caption: '1girl, silver hair, blush', neg: '' }],
+                          sceneNeg: '',
+                        },
+                      ],
+                    }),
+                  },
+                },
+              ],
+            }),
+        };
+      }
+      if (u.includes('/ai/generate-image')) {
+        appendNaiSeq += 1;
+        seenNaiModelsOrPrompts.push(JSON.parse(opts.body).input);
+        return {
+          ok: true,
+          status: 200,
+          arrayBuffer: async () => rawPng.buffer.slice(rawPng.byteOffset, rawPng.byteOffset + rawPng.byteLength),
+        };
+      }
+      if (u.includes('/api/images/upload')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ path: `/user/images/Grace/lni_f1_s0_add_${appendNaiSeq}.png` }),
+        };
+      }
+      return { ok: false, status: 404, text: async () => '' };
+    };
+    const appendedRec = await appendShotsForFloor(1, 1, { fetchImpl: mockAppendFetch });
+    assert.equal(appendPromptCaptured.includes('[P1]'), true, 'appendShotsForFloor must pass excludeParagraphIndices [P1]');
+    assert.equal(appendedRec.shots.length, 2, 'appendShotsForFloor must preserve existing shot and append new shot');
+    assert.equal(appendedRec.shots[0].styleId, 'takaki-v45-gloss', 'Non-explicit shot #1 used activeStyleId');
+    assert.equal(appendedRec.shots[1].styleId, 'ba01-ratatatat74-v45', 'Explicit shot #2 automatically switched to explicitStyleId');
+    assert.equal(seenNaiModelsOrPrompts[seenNaiModelsOrPrompts.length - 1].includes('artist:ratatatat74'), true);
+
+    // Mount same-paragraph multi-shots -> wraps in .lni-para-carousel + appends .lni-append-bar
+    const chatContainer = new MockElement('div');
+    chatContainer.id = 'chat';
+    const floor1Dom = new MockElement('div');
+    floor1Dom.className = 'mes';
+    floor1Dom.setAttribute('mesid', '1');
+    const floor1Text = new MockElement('div');
+    floor1Text.className = 'mes_text';
+    const p1Node = new MockElement('p');
+    p1Node.textContent = '第一段清晨薄雾笼罩庭院石阶。';
+    floor1Text.appendChild(p1Node);
+    floor1Dom.appendChild(floor1Text);
+    chatContainer.appendChild(floor1Dom);
+    mockDoc.body.appendChild(chatContainer);
+    mountFloorIllustrations(1);
+    assert.equal(floor1Text.querySelectorAll('.lni-para-carousel').length, 1, 'Two shots on same paragraph must wrap in .lni-para-carousel');
+    assert.equal(floor1Text.querySelector('.lni-para-carousel').querySelectorAll('.lni-shot-card').length, 2);
+    assert.ok(floor1Text.querySelector('.lni-append-shot-btn'), 'Mounted floor must show append shot button');
+    chatContainer.remove();
+
+    console.log('[21/25] v1.7.0 Style pinning, recent usage 3-tier dynamic sort & R18 auto style routing...');
+    saveSettings({
+      ...DEFAULT_SETTINGS,
+      pinnedStyleIds: [],
+      styleUsageMeta: {},
+      explicitAutoStyleEnabled: true,
+      explicitStyleId: 'ba02-terasumc-v45',
+    });
+    const pinRes1 = toggleStylePin('st20-qtc-1999-artnouveau-v45');
+    assert.equal(pinRes1.pinned, true);
+    assert.equal(isStylePinned('st20-qtc-1999-artnouveau-v45'), true);
+    toggleStylePin('ba03-asanagi-v5');
+    recordStyleUsage('sf-z12-guweiz', 1000);
+    recordStyleUsage('sf-z03-yoneyama', 2000);
+
+    const sortedAll = getSortedStyles(getSettings());
+    assert.equal(sortedAll[0].id, 'ba03-asanagi-v5', 'Most recently pinned must rank #1');
+    assert.equal(sortedAll[1].id, 'st20-qtc-1999-artnouveau-v45', 'Earlier pinned must rank #2');
+    assert.equal(sortedAll[2].id, 'sf-z03-yoneyama', 'Most recently used non-pinned must rank #3');
+    assert.equal(sortedAll[3].id, 'sf-z12-guweiz', 'Earlier used non-pinned must rank #4');
+
+    const pinnedRecentOnly = getSortedStyles(getSettings(), { category: 'pinned_recent' });
+    assert.equal(pinnedRecentOnly.length, 4);
+    const searchAsanagi = getSortedStyles(getSettings(), { query: 'asanagi', engine: 'v5' });
+    assert.ok(searchAsanagi.length >= 1);
+    assert.equal(searchAsanagi[0].id, 'ba03-asanagi-v5');
+    assert.equal(searchAsanagi.every((s) => s.engine === 'v5'), true);
+
+    const baseStyleObj = findStyleById('takaki-v5-porcelain', getSettings());
+    assert.equal(resolveStyleForPlannedShot({ isExplicit: false }, baseStyleObj, getSettings()).id, 'takaki-v5-porcelain');
+    assert.equal(resolveStyleForPlannedShot({ isExplicit: true }, baseStyleObj, getSettings()).id, 'ba02-terasumc-v45');
+
+    console.log('[22/25] v1.7.0 16 doujin masters + 940 lazy V4.5 vault lossless integrity & JSON style import/export...');
+    const doujinCards = BUILTIN_STYLES.filter((s) => s.category === 'doujin_masters');
+    assert.equal(doujinCards.length, 16);
+    for (const c of doujinCards) {
+      assert.equal(sanitizeNaiWeightColons(c.prefixPrompt), c.prefixPrompt, `Doujin card ${c.id} has unsanitized ::`);
+      assert.equal(sanitizeNaiWeightColons(c.negativePrompt), c.negativePrompt);
+    }
+
+    resetV45CleanVaultCacheForTest();
+    assert.equal(getV45CleanVaultStateForTest().loaded, false, '940 V4.5 vault must NOT preload at startup');
+    const v940FileRaw = fs.readFileSync(path.join(ROOT_DIR, 'src/data/v45_940_styles_vault.json'), 'utf8');
+    const v940Loaded = await loadV45CleanVault(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => JSON.parse(v940FileRaw),
+    }));
+    assert.equal(v940Loaded.length, 940, 'v45_940_styles_vault.json must contain exact 940 cards');
+    const v940SeenIds = new Set();
+    for (const item of v940Loaded) {
+      assert.equal(v940SeenIds.has(item.id), false, `Duplicate ID in 940 vault: ${item.id}`);
+      v940SeenIds.add(item.id);
+      assert.ok(item.prefixPrompt && item.prefixPrompt.length > 5, `Empty prefixPrompt in 940 vault: ${item.id}`);
+      assert.equal(sanitizeNaiWeightColons(item.prefixPrompt), item.prefixPrompt, `Unsanitized :: in 940 vault ${item.id}`);
+      assert.equal(sanitizeNaiWeightColons(item.negativePrompt), item.negativePrompt);
+    }
+    const v940Hits = filterV45CleanVaultItems(v940Loaded, { query: 'ratatatat74' });
+    assert.ok(v940Hits.length > 0);
+    const v940Card = buildStyleCardFromV940Item(v940Hits[0]);
+    assert.equal(v940Card.category, 'custom');
+    assert.equal(v940Card.engine, 'v45');
+
+    // JSON style pack import & export
+    const sampleImportJson = JSON.stringify({
+      styles: [
+        {
+          id: 'imp_test_card_01',
+          name: '导入测试画风',
+          engine: 'v45',
+          prefixPrompt: '1.4::artist:bm94199::, year 2025',
+          negativePrompt: '1.2::artist:toi8::, lowres',
+          params: { steps: 40, scale: 6.0 },
+        },
+      ],
+    });
+    const parsedPack = parseImportedStylePackJson(sampleImportJson);
+    assert.equal(parsedPack.length, 1);
+    assert.equal(parsedPack[0].prefixPrompt.includes('artist:bm94199 ::'), true, 'Imported JSON must sanitize ::');
+    assert.equal(parsedPack[0].negativePrompt.includes('artist:toi8 ::'), true);
+    assert.equal(parsedPack[0].params.steps, 28, 'Imported JSON must clamp steps <= 28');
+    const impRes = importStylePackFromJsonText(sampleImportJson);
+    assert.equal(impRes.importedCount, 1);
+    const exportedStr = buildExportStylePackJson(getSettings());
+    const exportedObj = JSON.parse(exportedStr);
+    assert.equal(exportedObj.styles.some((s) => s.id === 'imp_test_card_01'), true, 'Export must include custom styles');
+    assert.equal(exportedObj.styles.some((s) => s.id === 'ba03-asanagi-v5'), true, 'Export must include pinned styles');
+
+    console.log('[23/25] v1.7.0 Method B 3 creative director presets zero-pollution & zero futaLocalIsolation...');
+    assert.equal(DEFAULT_SETTINGS.activeDirectorPreset, '4n_xhigh');
+    const default4Ids = ['4n_xhigh', 'helium_xhigh', '4h_xhigh', '4c_high'];
+    for (const pid of default4Ids) {
+      const rt = resolveDirectorRuntime({ ...DEFAULT_SETTINGS, activeDirectorPreset: pid });
+      assert.equal(rt.creativeDirective, '', `Default preset ${pid} must have empty creativeDirective`);
+      const msgs = buildDirectorMessages({
+        indexedText: '[P1] 窗边细雨。',
+        paragraphCount: 1,
+        shotCount: 1,
+        runtime: rt,
+        promptAssemblyMode: 'v4_multi_char',
+      });
+      assert.equal(msgs[3].content.includes('创意构图升维指令'), false, `Default preset ${pid} must have zero creative directive pollution`);
+    }
+    for (const cpid of ['creative_4n_xhigh', 'creative_4h_xhigh', 'creative_helium_xhigh']) {
+      const rt = resolveDirectorRuntime({ ...DEFAULT_SETTINGS, activeDirectorPreset: cpid });
+      assert.ok(rt.creativeDirective.length > 40, `Creative preset ${cpid} must define creativeDirective`);
+      const msgs = buildDirectorMessages({
+        indexedText: '[P1] 窗边细雨。',
+        paragraphCount: 1,
+        shotCount: 1,
+        runtime: rt,
+        promptAssemblyMode: 'v4_multi_char',
+      });
+      assert.equal(msgs[3].content.includes('【创意构图升维指令】'), true, `Creative preset ${cpid} must append directive`);
+    }
+    for (const file of allFiles) {
+      if (!file.endsWith('.js')) continue;
+      const srcTxt = fs.readFileSync(file, 'utf8');
+      assert.equal(/futaLocalIsolation|futanari|扶她/i.test(srcTxt), false, `Forbidden futa rule leaked in ${path.relative(ROOT_DIR, file)}`);
+    }
+
+    console.log('[24/25] v1.7.0 Top-bar #advanced-formatting-button lossless takeover, tap/longpress, fallback & restore...');
+    resetTopBarButtonForTest();
+    const fmtHost = new MockElement('div');
+    fmtHost.id = 'advanced-formatting-button';
+    fmtHost.className = 'drawer';
+    const fmtToggle = new MockElement('div');
+    fmtToggle.className = 'drawer-toggle';
+    fmtToggle.title = '高级格式化';
+    const fmtIcon = new MockElement('div');
+    fmtIcon.className = 'drawer-icon fa-solid fa-fw fa-font closedIcon';
+    const fmtDrawerContent = new MockElement('div');
+    fmtDrawerContent.id = 'AdvancedFormatting';
+    fmtToggle.appendChild(fmtIcon);
+    fmtHost.appendChild(fmtToggle);
+    fmtHost.appendChild(fmtDrawerContent);
+    mockDoc.body.appendChild(fmtHost);
+
+    let nativeFmtClicks = 0;
+    fmtToggle.addEventListener('click', () => {
+      nativeFmtClicks += 1;
+    });
+
+    let topBarGalleryOpens = 0;
+    let topBarWorkbenchOpens = 0;
+    saveSettings({
+      ...DEFAULT_SETTINGS,
+      replaceTopBarFormattingIcon: true,
+      topBarTapAction: 'gallery_then_workbench',
+    });
+    initTopBarButton({
+      onOpenGallery: () => {
+        topBarGalleryOpens += 1;
+      },
+      onOpenWorkbench: () => {
+        topBarWorkbenchOpens += 1;
+      },
+    });
+    assert.ok(mockDoc.getElementById('advanced-formatting-button'), 'Host #advanced-formatting-button must stay in DOM');
+    assert.ok(mockDoc.getElementById('AdvancedFormatting'), 'Host #AdvancedFormatting drawer must stay intact');
+    assert.equal(fmtIcon.classList.contains('fa-images'), true);
+    assert.equal(fmtIcon.classList.contains('fa-font'), false);
+    assert.equal(fmtIcon.classList.contains('fa-fw'), true);
+
+    // Short tap (<430ms) opens gallery and stops native click
+    fmtToggle.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 20, clientY: 20 });
+    fmtToggle.dispatchEvent({ type: 'pointerup', button: 0, clientX: 21, clientY: 20 });
+    fmtToggle.click();
+    assert.equal(topBarGalleryOpens, 1);
+    assert.equal(topBarWorkbenchOpens, 0);
+    assert.equal(nativeFmtClicks, 0, 'Short tap must prevent native A drawer click');
+
+    // Long press (>=430ms) opens workbench
+    fmtToggle.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 20, clientY: 20 });
+    await new Promise((r) => setTimeout(r, 460));
+    fmtToggle.dispatchEvent({ type: 'pointerup', button: 0, clientX: 20, clientY: 20 });
+    fmtToggle.click();
+    assert.equal(topBarWorkbenchOpens, 1);
+    assert.equal(nativeFmtClicks, 0);
+
+    // Busy highlight
+    syncTopBarBusyState(true);
+    assert.equal(getTopBarButtonStateForTest().isBusy, true);
+    syncTopBarBusyState(false);
+    assert.equal(getTopBarButtonStateForTest().isBusy, false);
+
+    // Fallback native drawer opener triggers native handler cleanly
+    assert.equal(openNativeFormattingDrawer(), true);
+    assert.equal(nativeFmtClicks, 1, 'openNativeFormattingDrawer must reach native handler');
+    assert.equal(topBarGalleryOpens, 1, 'Fallback must not trigger gallery');
+
+    // Disabling switch restores fa-font & native clicks 100%
+    saveSettings({ ...getSettings(), replaceTopBarFormattingIcon: false });
+    syncTopBarButton(getSettings());
+    assert.equal(fmtIcon.classList.contains('fa-font'), true, 'Turning off takeover must restore fa-font');
+    assert.equal(fmtIcon.classList.contains('fa-images'), false);
+    fmtToggle.click();
+    assert.equal(nativeFmtClicks, 2, 'Restored button must trigger native handler');
+    resetTopBarButtonForTest();
+    fmtHost.remove();
+
+    console.log('[25/25] v1.7.0 Single-shot style swap, 4-slot editor, disk orphan cleanup, 120Hz gallery & thumb_cache...');
+    // 1) redrawSingleShot with overrideStyleId & overrideMultiChar (0 LLM calls)
+    saveSettings({
+      ...getSettings(),
+      naiBaseUrl: 'https://api.novelai.net',
+      naiApiKey: 'test_ascii_key_001',
+      enginePolicy: 'v45_only',
+    });
+    let swapLlmCalled = false;
+    let swapNaiPayload = null;
+    const mockSwapFetch = async (url, opts) => {
+      const u = String(url);
+      if (u.includes('/chat/completions')) {
+        swapLlmCalled = true;
+        throw new Error('Should never call director LLM during single-shot style swap');
+      }
+      if (u.includes('/ai/generate-image')) {
+        swapNaiPayload = JSON.parse(opts.body);
+        return {
+          ok: true,
+          status: 200,
+          arrayBuffer: async () => rawPng.buffer.slice(rawPng.byteOffset, rawPng.byteOffset + rawPng.byteLength),
+        };
+      }
+      if (u.includes('/api/images/upload')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ path: '/user/images/Grace/lni_f1_s0_swap.png' }),
+        };
+      }
+      return { ok: false, status: 404, text: async () => '' };
+    };
+    const floor1Shots = getFloorSwipeRecord(1, globalThis.SillyTavern.getContext()).shots;
+    const swappedShot = await redrawSingleShot(1, floor1Shots[0].id, {
+      overrideStyleId: 'ba03-asanagi-v45',
+      overrideMultiChar: {
+        cameraAndScene: 'low angle, 1girl, solo, sunlit garden',
+        charCaptions: [{ caption: '1girl, long silver hair, smiling', neg: 'sad' }],
+        sceneNeg: 'extra people',
+      },
+      fetchImpl: mockSwapFetch,
+    });
+    assert.equal(swapLlmCalled, false, 'Style swap redraw must NOT invoke director LLM');
+    assert.equal(swappedShot.styleId, 'ba03-asanagi-v45');
+    assert.equal(swapNaiPayload.input.includes('artist:asanagi'), true);
+    assert.equal(swapNaiPayload.parameters.v4_prompt.caption.char_captions[0].char_caption, '1girl, long silver hair, smiling');
+
+    // 4-slot prompt editor renders 4-slot fields
+    openShotPromptEditor({ shot: swappedShot, onSubmit: () => {} });
+    const editorHtml = mockDoc.getElementById('lni-editor-overlay')?.querySelector('.lni-bottom-sheet')?.innerHTML || '';
+    assert.equal(editorHtml.includes('id="lni-editor-camera-scene"'), true);
+    assert.equal(editorHtml.includes('data-slot-char-caption="0"'), true);
+    assert.equal(editorHtml.includes('id="lni-editor-scene-neg"'), true);
+    assert.equal(editorHtml.includes('id="lni-editor-copy-full"'), true);
+
+    // 2) Gallery 2-col apply style + viewer apply style + chat card 词 + disk orphan cleanup + zero-re-render refresh
+    resetGalleryStateForTest();
+    saveSettings({
+      ...getSettings(),
+      galleryColumns: 2,
+      galleryFavorites: ['chat:lni_f1_s0_9_fav_keep.png'],
+    });
+    openGalleryDrawer({ source: 'agy' });
+    const agy2ColHtml = mockDoc.getElementById('lni-gallery-overlay').querySelector('#lni-gallery-body').innerHTML;
+    assert.equal(agy2ColHtml.includes('data-agy-apply-style='), true, '2-column agy gallery card must expose 套用画风 button');
+
+    // Floating viewer apply style button
+    let viewerAppliedStyle = '';
+    openFloatingViewer({
+      items: [
+        {
+          src: '/user/images/luker_agy_trials/sample.png',
+          title: 'test',
+          styleId: 'ba02-terasumc-v45',
+        },
+      ],
+      startIndex: 0,
+      onApplyStyle: (it) => {
+        viewerAppliedStyle = it.styleId;
+      },
+    });
+    assert.equal(triggerFloatingViewerApplyStyleForTest(), true);
+    assert.equal(viewerAppliedStyle, 'ba02-terasumc-v45');
+    closeFloatingViewer();
+
+    // Disk orphan detection & graceful unsupported delete
+    const currentDisplayedName = swappedShot.imageUrl.split('/').pop();
+    const sampleDiskList = [
+      currentDisplayedName,
+      'lni_f1_s0_9_fav_keep.png',
+      'lni_f1_s0_1_orphan_old.png',
+      'unrelated_avatar.png',
+    ];
+    const deletableOrphans = collectDeletableChatDiskOrphans(
+      globalThis.SillyTavern.getContext(),
+      getSettings(),
+      sampleDiskList
+    );
+    assert.deepEqual(deletableOrphans.map((x) => x.filename), ['lni_f1_s0_1_orphan_old.png']);
+    const del404Res = await deleteChatDiskOrphans(deletableOrphans, {
+      ctx: globalThis.SillyTavern.getContext(),
+      fetchImpl: async () => ({ ok: false, status: 404 }),
+    });
+    assert.equal(del404Res.unsupported, true);
+    assert.equal(del404Res.deletedCount, 0);
+
+    // Chat gallery refreshChatDiskFiles skips DOM rebuild when no new orphans exist
+    openGalleryDrawer({ source: 'chat' });
+    const chatGalBody = mockDoc.getElementById('lni-gallery-overlay').querySelector('#lni-gallery-body');
+    assert.equal(chatGalBody.innerHTML.includes('data-gal-chat-prompt-key='), true, 'Chat gallery card must render 词 button');
+    const rendersBefore = getGalleryStateForTest().chatRenderCount;
+    const alreadyDisplayedFiles = getFloorSwipeRecord(1, globalThis.SillyTavern.getContext()).shots.map((s) =>
+      s.imageUrl.split('/').pop()
+    );
+    const didRerenderSame = await refreshChatDiskFiles(null, async () => ({
+      ok: true,
+      json: async () => ({ files: alreadyDisplayedFiles }),
+    }));
+    assert.equal(didRerenderSame, false, 'Must skip secondary renderGallery when server returns no new orphans');
+    assert.equal(getGalleryStateForTest().chatRenderCount, rendersBefore);
+
+    const didRerenderNew = await refreshChatDiskFiles(null, async () => ({
+      ok: true,
+      json: async () => ({ files: [...alreadyDisplayedFiles, 'lni_f1_s0_9_new_orphan.png'] }),
+    }));
+    assert.equal(didRerenderNew, true, 'Must re-render when a new disk orphan is discovered');
+    assert.equal(getGalleryStateForTest().chatRenderCount, rendersBefore + 1);
+
+    // thumb_cache memory LRU fallback in headless Node (no IndexedDB)
+    clearThumbCacheForTest();
+    assert.equal(getCachedThumbSync('/user/images/Grace/a.png'), null);
+    await putCachedThumb('/user/images/Grace/a.png', 'data:image/webp;base64,AAAA');
+    assert.equal(getCachedThumbSync('/user/images/Grace/a.png'), 'data:image/webp;base64,AAAA');
+    assert.equal(await getCachedThumb('/user/images/Grace/a.png'), 'data:image/webp;base64,AAAA');
+    assert.equal(getThumbCacheStatsForTest().memorySize, 1);
+    clearThumbCacheForTest();
+
+    // 120Hz CSS assertions: zero backdrop-filter on gallery overlay, corners & fav float; containment enabled
+    const v17Css = fs.readFileSync(path.join(ROOT_DIR, 'style.css'), 'utf8');
+    const galOverlayRule = v17Css.match(/#lni-gallery-overlay\s*\{([\s\S]*?)\}/);
+    assert.ok(galOverlayRule, 'Must have dedicated #lni-gallery-overlay rule');
+    assert.equal(galOverlayRule[1].includes('backdrop-filter'), false, '#lni-gallery-overlay must have ZERO backdrop-filter');
+    const galCornersRule = v17Css.match(/\.lni-gal-corner-tl,\s*\.lni-gal-corner-tr,\s*\.lni-gal-corner-bl\s*\{([\s\S]*?)\}/);
+    assert.ok(galCornersRule && !galCornersRule[1].includes('backdrop-filter'), 'Gallery corners must have ZERO backdrop-filter');
+    const galFavFloatRule = v17Css.match(/\.lni-gal-fav-float\s*\{([\s\S]*?)\}/);
+    assert.ok(galFavFloatRule && !galFavFloatRule[1].includes('backdrop-filter'), '.lni-gal-fav-float must have ZERO backdrop-filter');
+    assert.equal(v17Css.includes('contain: layout style paint;'), true, '.lni-gal-card must enable contain: layout style paint');
+    assert.equal(v17Css.includes('content-visibility: auto;'), true, '.lni-gal-floor-group must enable content-visibility: auto');
+    assert.equal(v17Css.includes('contain-intrinsic-size: auto 300px;'), true);
+    assert.equal(v17Css.includes('.lni-para-carousel'), true);
+
+    resetV45CleanVaultCacheForTest();
     resetGalleryStateForTest();
     resetAgyTrialsVaultCacheForTest();
     resetExternalVaultCacheForTest();
@@ -2253,7 +3071,7 @@ async function runAllTests() {
     else globalThis.__LUKER_TOP_STATUS_BAR__ = prevBus;
   }
 
-  console.log('\n[ALL 18 TEST SUITES PASSED] Zero errors.');
+  console.log('\n[ALL 25 TEST SUITES PASSED] Zero errors.');
 }
 
 runAllTests().catch((err) => {

@@ -51,6 +51,45 @@ export const DIRECTOR_PRESETS = [
     desc: '长上下文细节考据与多阶段剧情切分细腻',
   },
   {
+    id: 'creative_4n_xhigh',
+    label: '4N · 创意大片',
+    badge: '多层大透视',
+    model: '抗截断-pg-gemini-4-neon',
+    fallbackModel: 'pg-gemini-4-neon',
+    reasoningEffort: 'xhigh',
+    maxPromptChars: 1650,
+    maxFocalSubjects: 3,
+    desc: '三层前景虚化纵深、极端仰俯大透视与镜面双视角大片构图',
+    creativeDirective:
+      '你是 4N · XHigh 空间几何创意导演。你的核心任务是打破四平八稳的居中站桩构图，把每一道创意引子升维成具有强烈纵深层次的电影定格画面：① 强制构造『前景虚化遮挡物（雨滴玻璃/门框暗影/烛台/垂帘）➔ 中景高张力核心人物动态/交合几何 ➔ 远景环境冷暖空气透视』三层空间；② 大胆运用极端低机位仰拍大透视（foreshortening）、高俯角压迫、斜角（Dutch angle）或镜面/水面反射双视角；③ 多角色场景严格按 characters 数组物理隔离每个人的骨相、服装穿脱阶段与动作受力点，确保零串色零错位。',
+  },
+  {
+    id: 'creative_4h_xhigh',
+    label: '4H · 动态爆发',
+    badge: '体块冲击',
+    model: '抗截断-pg-gemini-4-hydrogen',
+    fallbackModel: 'pg-gemini-4-hydrogen',
+    reasoningEffort: 'xhigh',
+    maxPromptChars: 1450,
+    maxFocalSubjects: 3,
+    desc: '捕捉 0.5 秒动作爆发、动态气流、体块挤压与眼神反差',
+    creativeDirective:
+      '你是 4H · XHigh 动态张力创意导演。你的核心任务是捕捉最具感官冲击力的『0.5 秒动作爆发或防备崩塌瞬间』：① 非瑟图大片聚焦战后散热、急刹甩水、掀帘回眸、卸甲松弛的动态气流与肌肉紧绷感；瑟图聚焦体块挤压形变（skindentation）、汗珠飞溅、衣物卡在半脱临界点的物理拉扯与眼神极性反差；② 严格执行多角色人数点名锁：单人必写 1girl, solo；双人必拆 2 个 characters 分区；三人场景必拆满 3 个独立 characters 分区，严禁漏人或合并角色；③ 用词凌厉干脆，总英文字符锁在 450~1400 高响应区间。',
+  },
+  {
+    id: 'creative_helium_xhigh',
+    label: 'Helium · 戏剧光影',
+    badge: '双色温对撞',
+    model: '抗截断-pg-gemini-helium',
+    fallbackModel: 'pg-gemini-helium',
+    reasoningEffort: 'xhigh',
+    maxPromptChars: 1050,
+    maxFocalSubjects: 2,
+    desc: '双色温对撞光源与微距材质高光，千字黄金防崩限幅',
+    creativeDirective:
+      '你是 Helium · XHigh 戏剧光影与感官氛围创意导演。你的核心任务是在 <= 1040 字符的黄金防崩限幅内打出最高视觉浓度：① 每一幕必须设计明确的『双色温对撞光源』（如冷青霓虹撞暖琥珀壁灯、刺眼闪电撞深绯暗室、破云金光撞幽蓝冷影）与材质高光微距（水雾、油亮汗泽、丝绸/乳胶/透肉黑丝折光）；② 删除一切冗余连接词，全部使用高权重命中率的精炼 Danbooru 视觉锚点 + 1.35::核心创意动作/材质焦点::；③ cameraAndScene + 所有 characters[*].caption 合并长度必须严格控制在 450~1030 字符以内，绝不超过 1050 上限。',
+  },
+  {
     id: 'custom',
     label: '自定义模型',
     badge: '自由指定',
@@ -74,7 +113,10 @@ export const DEFAULT_SETTINGS = {
   schemaVersion: 2,
   enabled: true,
   autoTrigger: true,
+  autoTriggerFirstMes: false,
   imagesPerFloor: 1,
+  imagesPerFloorMode: 'fixed',
+  autoMaxImagesPerFloor: 6,
   layoutMode: 'interleaved',
   cardDisplayMode: 'expanded',
   cardGlassStyle: 'frost_a',
@@ -82,6 +124,8 @@ export const DEFAULT_SETTINGS = {
   showCardPromptEdit: false,
   progressBarMode: 'floor_bottom',
   rescueInlineImages: true,
+  replaceTopBarFormattingIcon: true,
+  topBarTapAction: 'gallery_then_workbench',
   activeDirectorPreset: '4n_xhigh',
   llmMode: 'direct',
   llmBaseUrl: '',
@@ -91,6 +135,10 @@ export const DEFAULT_SETTINGS = {
   naiBaseUrl: '',
   naiApiKey: '',
   activeStyleId: 'takaki-v5-porcelain',
+  pinnedStyleIds: [],
+  styleUsageMeta: {},
+  explicitAutoStyleEnabled: false,
+  explicitStyleId: 'ba01-ratatatat74-v45',
   enginePolicy: 'auto_fallback',
   v5MinReservePercent: 1.5,
   zeroAnlasLock: true,
@@ -147,7 +195,10 @@ export function hydrateSettings(raw) {
   merged.schemaVersion = 2;
   merged.enabled = Boolean(merged.enabled);
   merged.autoTrigger = Boolean(merged.autoTrigger);
-  merged.imagesPerFloor = clampInt(merged.imagesPerFloor, 1, 4, 1);
+  merged.autoTriggerFirstMes = Boolean(merged.autoTriggerFirstMes);
+  merged.imagesPerFloor = clampInt(merged.imagesPerFloor, 1, 8, 1);
+  merged.imagesPerFloorMode = merged.imagesPerFloorMode === 'auto' ? 'auto' : 'fixed';
+  merged.autoMaxImagesPerFloor = clampInt(merged.autoMaxImagesPerFloor, 2, 8, 6);
   merged.layoutMode = merged.layoutMode === 'bottom' ? 'bottom' : 'interleaved';
   merged.cardDisplayMode = ['expanded', 'blur', 'collapsed'].includes(merged.cardDisplayMode)
     ? merged.cardDisplayMode
@@ -161,6 +212,11 @@ export function hydrateSettings(raw) {
     ? merged.progressBarMode
     : 'floor_bottom';
   merged.rescueInlineImages = merged.rescueInlineImages !== false;
+  merged.replaceTopBarFormattingIcon = merged.replaceTopBarFormattingIcon !== false;
+  merged.topBarTapAction =
+    merged.topBarTapAction === 'workbench_then_gallery'
+      ? 'workbench_then_gallery'
+      : 'gallery_then_workbench';
   merged.activeDirectorPreset = DIRECTOR_PRESETS.some((p) => p.id === merged.activeDirectorPreset)
     ? merged.activeDirectorPreset
     : '4n_xhigh';
@@ -211,9 +267,42 @@ export function hydrateSettings(raw) {
     merged.characterAnchors && typeof merged.characterAnchors === 'object' && !Array.isArray(merged.characterAnchors)
       ? merged.characterAnchors
       : {};
+  if (Array.isArray(merged.pinnedStyleIds)) {
+    const seenPins = new Set();
+    const cleanPins = [];
+    for (const entry of merged.pinnedStyleIds) {
+      const id = typeof entry === 'string' ? entry.trim() : '';
+      if (!id || seenPins.has(id)) continue;
+      seenPins.add(id);
+      cleanPins.push(id);
+      if (cleanPins.length >= 200) break;
+    }
+    merged.pinnedStyleIds = cleanPins;
+  } else {
+    merged.pinnedStyleIds = [];
+  }
+  const cleanUsage = {};
+  if (merged.styleUsageMeta && typeof merged.styleUsageMeta === 'object' && !Array.isArray(merged.styleUsageMeta)) {
+    for (const [k, v] of Object.entries(merged.styleUsageMeta)) {
+      const id = String(k || '').trim();
+      if (!id || !v || typeof v !== 'object') continue;
+      const lastUsedAt = Number(v.lastUsedAt);
+      const count = Number(v.count);
+      if (Number.isFinite(lastUsedAt) && lastUsedAt > 0 && Number.isFinite(count) && count > 0) {
+        cleanUsage[id] = { lastUsedAt: Math.round(lastUsedAt), count: Math.round(count) };
+      }
+    }
+  }
+  merged.styleUsageMeta = cleanUsage;
+  merged.explicitAutoStyleEnabled = Boolean(merged.explicitAutoStyleEnabled);
   const allStyles = [...BUILTIN_STYLES, ...merged.customStyles];
   if (!allStyles.some((s) => s.id === merged.activeStyleId)) {
     merged.activeStyleId = DEFAULT_SETTINGS.activeStyleId;
+  }
+  if (!allStyles.some((s) => s.id === merged.explicitStyleId)) {
+    merged.explicitStyleId = allStyles.some((s) => s.id === DEFAULT_SETTINGS.explicitStyleId)
+      ? DEFAULT_SETTINGS.explicitStyleId
+      : BUILTIN_STYLES[0].id;
   }
   return merged;
 }
@@ -267,6 +356,7 @@ export function resolveDirectorRuntime(settings = getSettings()) {
     reasoningEffort: settings.llmReasoningEffort || preset.reasoningEffort || 'high',
     maxPromptChars: preset.maxPromptChars || 1650,
     maxFocalSubjects: preset.maxFocalSubjects || 3,
+    creativeDirective: preset.creativeDirective || '',
   };
 }
 
@@ -282,6 +372,105 @@ export function findStyleById(styleId, settings = getSettings()) {
 
 export function getActiveStyle(settings = getSettings()) {
   return findStyleById(settings.activeStyleId, settings) || BUILTIN_STYLES[0];
+}
+
+export function isStylePinned(styleId, settings = getSettings()) {
+  const id = String(styleId || '').trim();
+  if (!id) return false;
+  const pins = Array.isArray(settings?.pinnedStyleIds) ? settings.pinnedStyleIds : [];
+  return pins.includes(id);
+}
+
+export function toggleStylePin(styleId) {
+  const id = String(styleId || '').trim();
+  if (!id) return { pinned: false, pinnedStyleIds: getSettings().pinnedStyleIds || [] };
+  const settings = getSettings();
+  const pins = Array.isArray(settings.pinnedStyleIds) ? [...settings.pinnedStyleIds] : [];
+  const idx = pins.indexOf(id);
+  let pinned = false;
+  if (idx >= 0) {
+    pins.splice(idx, 1);
+    pinned = false;
+  } else {
+    pins.unshift(id);
+    if (pins.length > 200) pins.length = 200;
+    pinned = true;
+  }
+  const next = updateSettings({ pinnedStyleIds: pins });
+  return { pinned, pinnedStyleIds: next.pinnedStyleIds };
+}
+
+export function recordStyleUsage(styleId, nowTs = Date.now()) {
+  const id = String(styleId || '').trim();
+  if (!id) return null;
+  const settings = getSettings();
+  const prevMeta = settings.styleUsageMeta && typeof settings.styleUsageMeta === 'object' ? settings.styleUsageMeta : {};
+  const prev = prevMeta[id] || { lastUsedAt: 0, count: 0 };
+  const entry = {
+    lastUsedAt: Math.max(Number(nowTs) || Date.now(), Number(prev.lastUsedAt || 0) + 1),
+    count: Number(prev.count || 0) + 1,
+  };
+  const nextMeta = { ...prevMeta, [id]: entry };
+  updateSettings({ styleUsageMeta: nextMeta });
+  return entry;
+}
+
+export function getSortedStyles(settings = getSettings(), { category = 'all', engine = 'all', query = '' } = {}) {
+  const all = getAllStyles(settings);
+  const pins = Array.isArray(settings?.pinnedStyleIds) ? settings.pinnedStyleIds : [];
+  const pinOrderMap = new Map(pins.map((id, i) => [id, i]));
+  const usageMap = settings?.styleUsageMeta && typeof settings.styleUsageMeta === 'object' ? settings.styleUsageMeta : {};
+
+  const terms = String(query || '')
+    .trim()
+    .toLowerCase()
+    .split(/[\s,，]+/)
+    .filter(Boolean);
+
+  const indexed = all.map((style, origIdx) => ({ style, origIdx }));
+  const filtered = indexed.filter(({ style }) => {
+    if (category === 'pinned_recent') {
+      const isPin = pinOrderMap.has(style.id);
+      const used = Number(usageMap[style.id]?.count || 0) > 0;
+      if (!isPin && !used) return false;
+    } else if (category && category !== 'all') {
+      if (style.category !== category) return false;
+    }
+    if (engine && engine !== 'all' && style.engine !== engine) {
+      return false;
+    }
+    if (terms.length > 0) {
+      const hay = [style.name, style.badge, style.description, style.prefixPrompt, style.id]
+        .filter(Boolean)
+        .join('\n')
+        .toLowerCase();
+      if (!terms.every((t) => hay.includes(t))) return false;
+    }
+    return true;
+  });
+
+  filtered.sort((a, b) => {
+    const pinA = pinOrderMap.has(a.style.id) ? pinOrderMap.get(a.style.id) : -1;
+    const pinB = pinOrderMap.has(b.style.id) ? pinOrderMap.get(b.style.id) : -1;
+    if (pinA >= 0 && pinB >= 0) return pinA - pinB;
+    if (pinA >= 0) return -1;
+    if (pinB >= 0) return 1;
+
+    const uA = Number(usageMap[a.style.id]?.lastUsedAt || 0);
+    const uB = Number(usageMap[b.style.id]?.lastUsedAt || 0);
+    if (uA > 0 && uB > 0) {
+      if (uB !== uA) return uB - uA;
+      const cA = Number(usageMap[a.style.id]?.count || 0);
+      const cB = Number(usageMap[b.style.id]?.count || 0);
+      if (cB !== cA) return cB - cA;
+      return a.origIdx - b.origIdx;
+    }
+    if (uA > 0) return -1;
+    if (uB > 0) return 1;
+    return a.origIdx - b.origIdx;
+  });
+
+  return filtered.map((x) => x.style);
 }
 
 export function resolveStylePreviewUrl(style) {

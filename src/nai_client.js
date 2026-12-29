@@ -7,6 +7,7 @@ import {
   sanitizeFolderName,
 } from './config.js';
 import { pruneContradictoryCharNeg } from './director.js';
+import { generateThumbDataUrlFromBytes, putCachedThumb } from './thumb_cache.js';
 import {
   extractFirstPngFromZipOrRaw,
   sanitizeNaiWeightColons,
@@ -446,8 +447,31 @@ export function enqueueNaiTask(taskFn) {
   return run;
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function createAbortError(message = '已中止生图任务') {
+  const err = new Error(message);
+  err.name = 'AbortError';
+  return err;
+}
+
+function isAbortError(err, signal = null) {
+  return Boolean(signal?.aborted || err?.name === 'AbortError');
+}
+
+function sleep(ms, signal = null) {
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError());
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+  });
 }
 
 export function buildNaiRequestBody(
@@ -512,7 +536,14 @@ export function buildNaiRequestBody(
   };
 }
 
-export async function uploadPngToTavern(pngBytes, filename, ctx = getContextSafe(), fetchImpl = globalThis.fetch) {
+export async function uploadPngToTavern(
+  pngBytes,
+  filename,
+  ctx = getContextSafe(),
+  fetchImpl = globalThis.fetch,
+  signal = null
+) {
+  if (signal?.aborted) throw createAbortError();
   const chName = sanitizeFolderName(getCurrentCharacterName(ctx));
   const base64Png = uint8ToBase64(pngBytes);
   const headers = {
@@ -521,7 +552,7 @@ export async function uploadPngToTavern(pngBytes, filename, ctx = getContextSafe
   };
 
   try {
-    const res = await fetchImpl('/api/images/upload', {
+    const reqInit = {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -530,14 +561,17 @@ export async function uploadPngToTavern(pngBytes, filename, ctx = getContextSafe
         ch_name: chName,
         filename,
       }),
-    });
+    };
+    if (signal) reqInit.signal = signal;
+    const res = await fetchImpl('/api/images/upload', reqInit);
     if (res.ok) {
       const data = await res.json();
       if (data?.path) {
         return { imageUrl: data.path, persisted: true };
       }
     }
-  } catch {
+  } catch (err) {
+    if (isAbortError(err, signal)) throw createAbortError();
     // Fallback to ephemeral ObjectURL when running outside SillyTavern backend.
   }
 
@@ -560,10 +594,17 @@ export async function generateIllustrationWithNai({
   swipeId = 0,
   shotIndex = 1,
   onProgressNote = null,
+  signal = null,
   ctx = getContextSafe(),
   fetchImpl = globalThis.fetch,
 }) {
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
   return enqueueNaiTask(async () => {
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
     const base = normalizeNaiBaseUrl(settings?.naiBaseUrl);
     const key = String(settings?.naiApiKey || '').trim();
     if (!base) {
@@ -584,6 +625,10 @@ export async function generateIllustrationWithNai({
           // Proceed with cached quota if transient probe fails.
         }
       }
+    }
+
+    if (signal?.aborted) {
+      throw createAbortError();
     }
 
     const { style: effectiveStyle, fallbackReason } = resolveEffectiveStyleForGeneration(
@@ -636,9 +681,12 @@ export async function generateIllustrationWithNai({
     let rawBuffer = null;
 
     while (true) {
+      if (signal?.aborted) {
+        throw createAbortError();
+      }
       let res;
       try {
-        res = await fetchImpl(`${base}/ai/generate-image`, {
+        const reqInit = {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${key}`,
@@ -646,11 +694,14 @@ export async function generateIllustrationWithNai({
             Accept: 'application/x-zip-compressed, application/zip, image/png, */*',
           },
           body: JSON.stringify(body),
-        });
+        };
+        if (signal) reqInit.signal = signal;
+        res = await fetchImpl(`${base}/ai/generate-image`, reqInit);
       } catch (err) {
+        if (isAbortError(err, signal)) throw createAbortError();
         lastError = err;
         if (normalRetriesUsed >= retryDelays.length) throw err;
-        await sleep(retryDelays[normalRetriesUsed]);
+        await sleep(retryDelays[normalRetriesUsed], signal);
         normalRetriesUsed += 1;
         continue;
       }
@@ -668,7 +719,7 @@ export async function generateIllustrationWithNai({
       ) {
         quotaWaitsUsed += 1;
         onProgressNote?.('官方额度核验等待中，约 60 秒后自动继续');
-        await sleep(quotaWaitMs);
+        await sleep(quotaWaitMs, signal);
         continue;
       }
 
@@ -679,8 +730,12 @@ export async function generateIllustrationWithNai({
       if (!retryable || normalRetriesUsed >= retryDelays.length) {
         throw lastError;
       }
-      await sleep(retryDelays[normalRetriesUsed]);
+      await sleep(retryDelays[normalRetriesUsed], signal);
       normalRetriesUsed += 1;
+    }
+
+    if (signal?.aborted) {
+      throw createAbortError();
     }
 
     if (!rawBuffer) {
@@ -689,7 +744,16 @@ export async function generateIllustrationWithNai({
 
     const pngBytes = await extractFirstPngFromZipOrRaw(rawBuffer);
     const uniqueName = `lni_f${mesId}_s${swipeId}_${shotIndex}_${Date.now()}.png`;
-    const uploaded = await uploadPngToTavern(pngBytes, uniqueName, ctx, fetchImpl);
+    const uploaded = await uploadPngToTavern(pngBytes, uniqueName, ctx, fetchImpl, signal);
+
+    if (uploaded.imageUrl) {
+      void generateThumbDataUrlFromBytes(pngBytes)
+        .then((thumbUrl) => {
+          if (thumbUrl) return putCachedThumb(uploaded.imageUrl, thumbUrl);
+          return false;
+        })
+        .catch(() => {});
+    }
 
     if (effectiveStyle.engine === 'v5') {
       fetchNaiQuota(base, key, fetchImpl).catch(() => {});

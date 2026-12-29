@@ -2,7 +2,7 @@
 // Safe in both browser/WebView and headless Node test environments.
 
 const GLOBAL_BUS_KEY = '__LUKER_TOP_STATUS_BAR__';
-const BUS_VERSION = 1;
+const BUS_VERSION = 2;
 const DOCK_ID = 'luker-top-status-dock';
 const STYLE_ID = 'luker-top-status-dock-style';
 
@@ -84,6 +84,13 @@ function buildBusStylesCss() {
   letter-spacing: 0.01em;
 }
 
+#${DOCK_ID} .ltsb-right {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
 #${DOCK_ID} .ltsb-badge {
   flex-shrink: 0;
   display: inline-flex;
@@ -99,8 +106,47 @@ function buildBusStylesCss() {
   font-variant-numeric: tabular-nums;
 }
 
-#${DOCK_ID} .ltsb-badge[hidden] {
+#${DOCK_ID} .ltsb-badge[hidden],
+#${DOCK_ID} .ltsb-stop-btn[hidden] {
   display: none !important;
+}
+
+#${DOCK_ID} .ltsb-stop-btn {
+  pointer-events: auto;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(248, 113, 113, 0.42);
+  background: rgba(248, 113, 113, 0.16);
+  color: #fca5a5;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 160ms cubic-bezier(0.2, 0, 0, 1), border-color 160ms ease;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+#${DOCK_ID} .ltsb-stop-btn:active {
+  background: rgba(248, 113, 113, 0.30);
+}
+
+#${DOCK_ID}[data-count="3"] .ltsb-stop-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+}
+
+#${DOCK_ID}[data-count="3"] .ltsb-stop-btn span {
+  display: none;
 }
 
 #${DOCK_ID}[data-count="1"] .ltsb-block {
@@ -234,7 +280,13 @@ function createBusInstance() {
 
   function ensureStyle() {
     if (typeof document === 'undefined') return;
-    if (document.getElementById(STYLE_ID)) return;
+    const existingStyle = document.getElementById(STYLE_ID);
+    if (existingStyle) {
+      if (!String(existingStyle.textContent || '').includes('.ltsb-stop-btn')) {
+        existingStyle.textContent = buildBusStylesCss();
+      }
+      return;
+    }
     const head = document.head || document.documentElement || document.body;
     if (!head) return;
     const style = document.createElement('style');
@@ -305,13 +357,39 @@ function createBusInstance() {
     const text = document.createElement('span');
     text.className = 'ltsb-text';
 
+    const right = document.createElement('div');
+    right.className = 'ltsb-right';
+
     const badge = document.createElement('span');
     badge.className = 'ltsb-badge';
 
+    const stopBtn = document.createElement('button');
+    stopBtn.type = 'button';
+    stopBtn.className = 'ltsb-stop-btn';
+    stopBtn.title = '停止后续排队并保留已生成插图';
+    stopBtn.setAttribute('aria-label', '停止当前任务');
+    stopBtn.hidden = true;
+    const stopIcon = document.createElement('i');
+    stopIcon.className = 'fa-solid fa-stop';
+    const stopLabel = document.createElement('span');
+    stopLabel.textContent = '停止';
+    stopBtn.appendChild(stopIcon);
+    stopBtn.appendChild(stopLabel);
+    stopBtn.addEventListener('click', (e) => {
+      e.preventDefault?.();
+      e.stopPropagation?.();
+      const cur = slots.get(slot.slotId);
+      if (typeof cur?.onCancel === 'function') {
+        cur.onCancel();
+      }
+    });
+
     main.appendChild(spinner);
     main.appendChild(text);
+    right.appendChild(badge);
+    right.appendChild(stopBtn);
     block.appendChild(main);
-    block.appendChild(badge);
+    block.appendChild(right);
     return block;
   }
 
@@ -420,6 +498,11 @@ function createBusInstance() {
         badgeEl.hidden = !badgeText;
       }
 
+      const stopBtnEl = findChildByClass(block, 'ltsb-stop-btn');
+      if (stopBtnEl) {
+        stopBtnEl.hidden = typeof slot.onCancel !== 'function';
+      }
+
       if (canReorderInPlace) {
         const refNode = dock.children?.[i] || null;
         if (refNode !== block) {
@@ -454,6 +537,7 @@ function createBusInstance() {
         mediumText,
         compactText,
         badge,
+        onCancel: typeof payload?.onCancel === 'function' ? payload.onCancel : null,
         updatedAt: Date.now(),
       };
       slots.set(id, rec);
@@ -484,8 +568,14 @@ export function getTopStatusBus() {
   if (existing && Number(existing.version) >= BUS_VERSION) {
     return existing;
   }
+  const prevSlots = typeof existing?.getSlots === 'function' ? existing.getSlots() : [];
   const bus = createBusInstance();
   globalThis[GLOBAL_BUS_KEY] = bus;
+  for (const s of prevSlots) {
+    if (s && s.slotId) {
+      bus.setSlot(s.slotId, s);
+    }
+  }
   return bus;
 }
 

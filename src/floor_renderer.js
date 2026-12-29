@@ -5,10 +5,13 @@ import {
   getAllStyles,
   getContextSafe,
   getSettings,
+  getSortedStyles,
   isGalleryFavorited,
+  isStylePinned,
+  recordStyleUsage,
   toggleGalleryFavorite,
 } from './config.js';
-import { planFloorShots } from './director.js';
+import { planFloorShots, purifyAndIndexFloorProse, resolveEffectiveShotCount } from './director.js';
 import { openFloatingViewer } from './floating_viewer.js';
 import { generateIllustrationWithNai } from './nai_client.js';
 import { clearTopStatusSlot, setTopStatusSlot } from './top_status_bus.js';
@@ -19,15 +22,61 @@ const busyShots = new Set();
 const unblurredShots = new Set();
 const expandedCollapsedShots = new Set();
 const activeProgressByFloor = new Map();
+const floorAbortControllers = new Map();
+const floorCancelMeta = new Map();
 
 let callbacks = {
   onOpenDrawer: () => {},
   onOpenGallery: () => {},
   onOpenShotEditor: () => {},
+  onBusyChange: () => {},
   onToast: () => {},
 };
 let chatObserver = null;
 let observerTimer = null;
+
+function notifyBusyState() {
+  callbacks.onBusyChange?.(busyFloors.size > 0 || busyShots.size > 0);
+}
+
+export function hasActiveGeneration() {
+  return busyFloors.size > 0 || busyShots.size > 0;
+}
+
+export function cancelFloorGeneration(mesId, { silent = false } = {}) {
+  const idx = Number(mesId);
+  const controller = floorAbortControllers.get(idx);
+  if (!controller) return false;
+  floorCancelMeta.set(idx, { silent: Boolean(silent) });
+  try {
+    controller.abort();
+  } catch {
+    // Ignore already-aborted errors.
+  }
+  return true;
+}
+
+export function cancelAllFloorGenerations({ silent = true } = {}) {
+  let count = 0;
+  for (const idx of Array.from(floorAbortControllers.keys())) {
+    if (cancelFloorGeneration(idx, { silent })) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function isAbortErr(err, controller = null) {
+  return Boolean(controller?.signal?.aborted || err?.name === 'AbortError');
+}
+
+export function resolveStyleForPlannedShot(planned, baseStyle, settings) {
+  if (settings?.explicitAutoStyleEnabled === true && planned?.isExplicit === true) {
+    const expStyle = findStyleById(settings.explicitStyleId, settings);
+    if (expStyle) return expStyle;
+  }
+  return baseStyle;
+}
 
 export function initFloorRenderer(opts = {}) {
   callbacks = { ...callbacks, ...opts };
@@ -449,13 +498,54 @@ function createShotCardElement(mesId, shot, settings) {
     return b;
   };
 
-  actionsRight.appendChild(
-    makeActionBtn('fa-solid fa-rotate', '同词重抽', () => {
-      redrawSingleShot(mesId, shot.id, { toggleEngine: false }).catch((err) => {
-        callbacks.onToast?.(err?.message || '重抽失败', 'error');
+  const redrawBtn = makeActionBtn('fa-solid fa-rotate', '同词重抽', () => {
+    redrawSingleShot(mesId, shot.id, { toggleEngine: false }).catch((err) => {
+      callbacks.onToast?.(err?.message || '重抽失败', 'error');
+    });
+  });
+  redrawBtn.classList.add('is-first-action');
+  actionsRight.appendChild(redrawBtn);
+
+  const swapBtn = makeActionBtn('fa-solid fa-swatchbook', '换画风重画', () => {
+    const existingMenu = figure.querySelector('.lni-style-swap-menu');
+    if (existingMenu) {
+      existingMenu.remove();
+      return;
+    }
+    const curSettings = getSettings();
+    const candidates = getSortedStyles(curSettings).slice(0, 8);
+    const menu = document.createElement('div');
+    menu.className = 'lni-style-swap-menu';
+    menu.setAttribute('data-lni-ignore', '1');
+    const header = document.createElement('div');
+    header.className = 'lni-style-swap-head';
+    header.textContent = '选择画风直接重绘本张（不重跑导演）';
+    menu.appendChild(header);
+
+    const listWrap = document.createElement('div');
+    listWrap.className = 'lni-style-swap-list';
+    for (const st of candidates) {
+      const itemBtn = document.createElement('button');
+      itemBtn.type = 'button';
+      itemBtn.className = `lni-style-swap-item ${st.id === shot.styleId ? 'is-current' : ''}`;
+      const pinMark = isStylePinned(st.id, curSettings) ? '📌 ' : '';
+      const engTag = st.engine === 'v5' ? 'V5' : 'V4.5';
+      itemBtn.innerHTML = `<span class="lni-style-swap-name">${escapeHtml(pinMark + st.name)}</span><span class="lni-engine-badge ${st.engine === 'v5' ? 'is-v5' : 'is-v45'}">${engTag}</span>`;
+      itemBtn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        menu.remove();
+        redrawSingleShot(mesId, shot.id, { overrideStyleId: st.id }).catch((err) => {
+          callbacks.onToast?.(err?.message || '换画风重画失败', 'error');
+        });
       });
-    })
-  );
+      listWrap.appendChild(itemBtn);
+    }
+    menu.appendChild(listWrap);
+    figure.appendChild(menu);
+  });
+  swapBtn.classList.add('lni-style-swap-btn');
+  actionsRight.appendChild(swapBtn);
 
   if (settings.showCardEngineToggle === true) {
     actionsRight.appendChild(
@@ -477,10 +567,12 @@ function createShotCardElement(mesId, shot, settings) {
         callbacks.onOpenShotEditor?.({
           mesId,
           shot,
-          onSubmit: async ({ scenePrompt, orientation }) => {
+          onSubmit: async ({ scenePrompt, orientation, multiChar = null, overrideStyleId = null }) => {
             await redrawSingleShot(mesId, shot.id, {
-              overridePrompt: scenePrompt,
+              overridePrompt: multiChar ? null : scenePrompt,
+              overrideMultiChar: multiChar,
               overrideOrientation: orientation,
+              overrideStyleId,
             });
           },
         });
@@ -550,6 +642,7 @@ export function refreshActiveProgressBars() {
       mediumText: `#${mesId} 生图`,
       compactText: badge === '分镜中' ? `#${mesId}生图 分镜` : `#${mesId}生图 ${badge}`,
       badge,
+      onCancel: () => cancelFloorGeneration(mesId, { silent: false }),
     });
     return;
   }
@@ -581,7 +674,12 @@ export function refreshActiveProgressBars() {
     } else if (mesText.lastElementChild !== bar) {
       mesText.appendChild(bar);
     }
-    bar.innerHTML = `<div class="lni-progress-left"><i class="fa-solid fa-spinner fa-spin"></i><span class="lni-progress-text">${escapeHtml(info.text)}</span></div><span class="lni-progress-badge">${escapeHtml(info.badge)}</span>`;
+    bar.innerHTML = `<div class="lni-progress-left"><i class="fa-solid fa-spinner fa-spin"></i><span class="lni-progress-text">${escapeHtml(info.text)}</span></div><div class="lni-progress-right"><span class="lni-progress-badge">${escapeHtml(info.badge)}</span><button type="button" class="lni-progress-stop-btn" data-lni-stop-floor="${mesId}" title="停止后续排队并保留已生成插图"><i class="fa-solid fa-stop"></i><span>停止</span></button></div>`;
+    bar.querySelector('.lni-progress-stop-btn')?.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      cancelFloorGeneration(mesId, { silent: false });
+    });
   }
 }
 
@@ -595,6 +693,30 @@ function clearFloorProgress(mesId) {
   refreshActiveProgressBars();
 }
 
+function createAppendShotBar(mesId) {
+  const wrap = document.createElement('div');
+  wrap.className = 'lni-append-bar';
+  wrap.setAttribute('data-lni-ignore', '1');
+  const isBusy = busyFloors.has(Number(mesId));
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'lni-append-shot-btn';
+  btn.setAttribute('data-lni-append-floor', String(mesId));
+  btn.title = '保留本楼已有插图并追加绘制 1 张新分镜';
+  btn.disabled = isBusy;
+  btn.hidden = isBusy;
+  btn.innerHTML = '<i class="fa-solid fa-plus"></i><span>本楼追加 1 张分镜</span>';
+  btn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    appendShotsForFloor(mesId, 1).catch((err) => {
+      callbacks.onToast?.(err?.message || '追加补画失败', 'error');
+    });
+  });
+  wrap.appendChild(btn);
+  return wrap;
+}
+
 export function mountFloorIllustrations(mesId) {
   const mesEl = getFloorElement(mesId);
   if (!mesEl) return;
@@ -603,7 +725,9 @@ export function mountFloorIllustrations(mesId) {
   const mesTextEl = mesEl.querySelector('.mes_text');
   if (!mesTextEl) return;
 
-  mesTextEl.querySelectorAll('.lni-shot-card, .lni-floor-gallery').forEach((el) => el.remove());
+  mesTextEl
+    .querySelectorAll('.lni-shot-card, .lni-floor-gallery, .lni-para-carousel, .lni-append-bar')
+    .forEach((el) => el.remove());
 
   const record = getFloorSwipeRecord(mesId);
   const readyShots = (record?.shots || []).filter((s) => s && s.imageUrl);
@@ -621,6 +745,7 @@ export function mountFloorIllustrations(mesId) {
     for (const shot of readyShots) {
       gallery.appendChild(createShotCardElement(mesId, shot, settings));
     }
+    gallery.appendChild(createAppendShotBar(mesId));
     if (bottomInsertBefore) {
       mesTextEl.insertBefore(gallery, bottomInsertBefore);
     } else {
@@ -638,6 +763,7 @@ export function mountFloorIllustrations(mesId) {
     for (const shot of readyShots) {
       fallbackGallery.appendChild(createShotCardElement(mesId, shot, settings));
     }
+    fallbackGallery.appendChild(createAppendShotBar(mesId));
     if (bottomInsertBefore) {
       mesTextEl.insertBefore(fallbackGallery, bottomInsertBefore);
     } else {
@@ -647,8 +773,8 @@ export function mountFloorIllustrations(mesId) {
     return;
   }
 
-  const lastInsertedAfterBlock = new Map();
   const sorted = [...readyShots].sort((a, b) => (a.shotIndex || 0) - (b.shotIndex || 0));
+  const shotsByBlock = new Map();
 
   for (const shot of sorted) {
     let targetBlock = null;
@@ -660,11 +786,32 @@ export function mountFloorIllustrations(mesId) {
       const idx = Math.max(0, Math.min(blocks.length - 1, Number(shot.paragraphIndex || 1) - 1));
       targetBlock = blocks[idx];
     }
+    if (!shotsByBlock.has(targetBlock)) {
+      shotsByBlock.set(targetBlock, []);
+    }
+    shotsByBlock.get(targetBlock).push(shot);
+  }
 
-    const card = createShotCardElement(mesId, shot, settings);
-    const anchorNode = lastInsertedAfterBlock.get(targetBlock) || targetBlock;
-    anchorNode.insertAdjacentElement('afterend', card);
-    lastInsertedAfterBlock.set(targetBlock, card);
+  let lastMountedNode = null;
+  for (const [targetBlock, groupShots] of shotsByBlock.entries()) {
+    if (groupShots.length >= 2) {
+      const carousel = document.createElement('div');
+      carousel.className = 'lni-para-carousel';
+      carousel.setAttribute('data-lni-ignore', '1');
+      for (const shot of groupShots) {
+        carousel.appendChild(createShotCardElement(mesId, shot, settings));
+      }
+      targetBlock.insertAdjacentElement('afterend', carousel);
+      lastMountedNode = carousel;
+    } else {
+      const card = createShotCardElement(mesId, groupShots[0], settings);
+      targetBlock.insertAdjacentElement('afterend', card);
+      lastMountedNode = card;
+    }
+  }
+
+  if (lastMountedNode) {
+    lastMountedNode.insertAdjacentElement('afterend', createAppendShotBar(mesId));
   }
   if (activeProgressByFloor.has(Number(mesId))) refreshActiveProgressBars();
 }
@@ -752,7 +899,10 @@ export function switchShotHistory(mesId, shotId, delta) {
   setShotHistoryIndex(mesId, shotId, nextIdx);
 }
 
-export async function generateForFloor(mesId, { isRedraw = false, customShotCount = null } = {}) {
+export async function generateForFloor(
+  mesId,
+  { isRedraw = false, customShotCount = null, fetchImpl = globalThis.fetch } = {}
+) {
   const idx = Number(mesId);
   if (busyFloors.has(idx)) {
     callbacks.onToast?.('该楼层正在生图中，请稍候', 'info');
@@ -765,13 +915,29 @@ export async function generateForFloor(mesId, { isRedraw = false, customShotCoun
 
   const settings = getSettings();
   const activeStyle = getActiveStyle(settings);
-  const shotCount = customShotCount || settings.imagesPerFloor || 1;
+  const { cleanText, paragraphs } = purifyAndIndexFloorProse(info.msg.mes);
+  const shotCount = resolveEffectiveShotCount(cleanText, paragraphs.length, settings, customShotCount);
   const prevRecord = getFloorSwipeRecord(idx, ctx);
   const mesEl = getFloorElement(idx);
 
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  if (controller) {
+    floorAbortControllers.set(idx, controller);
+  }
+  floorCancelMeta.delete(idx);
+
   busyFloors.add(idx);
+  notifyBusyState();
   updateFloorButtonVisual(mesEl, idx);
   setFloorProgress(idx, `正在由分镜导演规划 ${shotCount} 张画面`, '分镜中');
+
+  const nextRecord = {
+    updatedAt: Date.now(),
+    directorPreset: settings.activeDirectorPreset,
+    styleId: activeStyle.id,
+    layoutMode: settings.layoutMode,
+    shots: [],
+  };
 
   try {
     const recentMessages = ctx.chat.slice(Math.max(0, idx - 4), idx);
@@ -782,18 +948,16 @@ export async function generateForFloor(mesId, { isRedraw = false, customShotCoun
       settings,
       ctx,
       recentMessages,
+      signal: controller?.signal || null,
+      fetchImpl,
     });
 
-    const nextRecord = {
-      updatedAt: Date.now(),
-      directorPreset: plan.directorPreset,
-      styleId: activeStyle.id,
-      layoutMode: settings.layoutMode,
-      shots: [],
-    };
+    nextRecord.directorPreset = plan.directorPreset;
 
     for (let i = 0; i < plan.shots.length; i += 1) {
+      if (controller?.signal?.aborted) break;
       const planned = plan.shots[i];
+      const shotStyle = resolveStyleForPlannedShot(planned, activeStyle, settings);
       setFloorProgress(
         idx,
         `正在绘制 · ${planned.stageLabel || '插图定格'}`,
@@ -805,14 +969,18 @@ export async function generateForFloor(mesId, { isRedraw = false, customShotCoun
         shot: planned,
         floorText: info.msg.mes,
         orientation: planned.orientation,
-        style: activeStyle,
+        style: shotStyle,
         settings,
         mesId: idx,
         swipeId: info.swipeId,
         shotIndex: planned.shotIndex,
         onProgressNote: (note) => setFloorProgress(idx, note, `${i + 1}/${plan.shots.length}`),
+        signal: controller?.signal || null,
         ctx,
+        fetchImpl,
       });
+
+      recordStyleUsage(generated.styleId || shotStyle.id);
 
       const historyEntry = {
         imageUrl: generated.imageUrl,
@@ -853,18 +1021,211 @@ export async function generateForFloor(mesId, { isRedraw = false, customShotCoun
       }
     }
 
+    if (controller?.signal?.aborted) {
+      const cancelMeta = floorCancelMeta.get(idx);
+      if (!cancelMeta?.silent) {
+        callbacks.onToast?.(`已停止后续生图，保留本楼已生成的 ${nextRecord.shots.length} 张插图`, 'info');
+      }
+    }
+
     return nextRecord;
+  } catch (err) {
+    if (isAbortErr(err, controller)) {
+      const cancelMeta = floorCancelMeta.get(idx);
+      if (!cancelMeta?.silent) {
+        callbacks.onToast?.(`已停止后续生图，保留本楼已生成的 ${nextRecord.shots.length} 张插图`, 'info');
+      }
+      return nextRecord;
+    }
+    throw err;
   } finally {
+    floorAbortControllers.delete(idx);
+    floorCancelMeta.delete(idx);
     busyFloors.delete(idx);
+    notifyBusyState();
     clearFloorProgress(idx);
     updateFloorButtonVisual(getFloorElement(idx), idx);
+    mountFloorIllustrations(idx);
+  }
+}
+
+export async function appendShotsForFloor(
+  mesId,
+  addCount = 1,
+  { fetchImpl = globalThis.fetch } = {}
+) {
+  const idx = Number(mesId);
+  if (busyFloors.has(idx)) {
+    callbacks.onToast?.('该楼层正在生图中，请稍候', 'info');
+    return null;
+  }
+
+  const ctx = getContextSafe();
+  const info = getMessageAndSwipe(idx, ctx);
+  if (!info || info.msg.is_user || info.msg.is_system) return null;
+
+  const settings = getSettings();
+  const activeStyle = getActiveStyle(settings);
+  const prevRecord = getFloorSwipeRecord(idx, ctx);
+  const existingShots = Array.isArray(prevRecord?.shots) ? [...prevRecord.shots] : [];
+  const countToAdd = Math.max(1, Math.min(8, Math.round(Number(addCount || 1))));
+  const excludeParagraphIndices = Array.from(
+    new Set(
+      existingShots
+        .map((s) => Number(s?.paragraphIndex))
+        .filter((n) => Number.isInteger(n) && n >= 1)
+    )
+  );
+
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  if (controller) {
+    floorAbortControllers.set(idx, controller);
+  }
+  floorCancelMeta.delete(idx);
+
+  busyFloors.add(idx);
+  notifyBusyState();
+  updateFloorButtonVisual(getFloorElement(idx), idx);
+  setFloorProgress(idx, `正在追加规划 ${countToAdd} 张新分镜`, '分镜中');
+
+  const workingShots = [...existingShots];
+  const nextRecord = {
+    updatedAt: Date.now(),
+    directorPreset: prevRecord?.directorPreset || settings.activeDirectorPreset,
+    styleId: prevRecord?.styleId || activeStyle.id,
+    layoutMode: settings.layoutMode || prevRecord?.layoutMode || 'interleaved',
+    shots: workingShots,
+  };
+
+  try {
+    const recentMessages = ctx.chat.slice(Math.max(0, idx - 4), idx);
+    const plan = await planFloorShots({
+      mesText: info.msg.mes,
+      mesId: idx,
+      shotCount: countToAdd,
+      excludeParagraphIndices,
+      settings,
+      ctx,
+      recentMessages,
+      signal: controller?.signal || null,
+      fetchImpl,
+    });
+
+    nextRecord.directorPreset = plan.directorPreset;
+    const stamp = Date.now().toString(36);
+
+    for (let i = 0; i < plan.shots.length; i += 1) {
+      if (controller?.signal?.aborted) break;
+      const planned = plan.shots[i];
+      const shotStyle = resolveStyleForPlannedShot(planned, activeStyle, settings);
+      setFloorProgress(
+        idx,
+        `正在追加绘制 · ${planned.stageLabel || '新分镜'}`,
+        `${i + 1}/${plan.shots.length}`
+      );
+
+      const generated = await generateIllustrationWithNai({
+        scenePrompt: planned.scenePrompt,
+        shot: planned,
+        floorText: info.msg.mes,
+        orientation: planned.orientation,
+        style: shotStyle,
+        settings,
+        mesId: idx,
+        swipeId: info.swipeId,
+        shotIndex: workingShots.length + 1,
+        onProgressNote: (note) => setFloorProgress(idx, note, `${i + 1}/${plan.shots.length}`),
+        signal: controller?.signal || null,
+        ctx,
+        fetchImpl,
+      });
+
+      recordStyleUsage(generated.styleId || shotStyle.id);
+
+      const historyEntry = {
+        imageUrl: generated.imageUrl,
+        engine: generated.engine,
+        seed: generated.seed,
+        styleId: generated.styleId,
+        createdAt: Date.now(),
+      };
+
+      const appendedShot = {
+        ...planned,
+        id: `shot_add_${stamp}_${i}_${workingShots.length + 1}`,
+        width: generated.width,
+        height: generated.height,
+        engine: generated.engine,
+        model: generated.model,
+        styleId: generated.styleId,
+        fallbackReason: generated.fallbackReason,
+        fullPrompt: generated.fullPrompt,
+        negativePrompt: generated.negativePrompt,
+        seed: generated.seed,
+        imageUrl: generated.imageUrl,
+        history: [historyEntry],
+        activeHistoryIndex: 0,
+      };
+
+      workingShots.push(appendedShot);
+      const indexed = workingShots.map((s, orderIdx) => ({ s, orderIdx }));
+      indexed.sort(
+        (a, b) =>
+          (Number(a.s.paragraphIndex || 0) - Number(b.s.paragraphIndex || 0)) ||
+          (a.orderIdx - b.orderIdx)
+      );
+      nextRecord.shots = indexed.map((entry, nIdx) => ({
+        ...entry.s,
+        shotIndex: nIdx + 1,
+      }));
+      workingShots.length = 0;
+      workingShots.push(...nextRecord.shots);
+      nextRecord.updatedAt = Date.now();
+
+      saveFloorSwipeRecord(idx, nextRecord, ctx);
+      mountFloorIllustrations(idx);
+    }
+
+    if (controller?.signal?.aborted) {
+      const cancelMeta = floorCancelMeta.get(idx);
+      if (!cancelMeta?.silent) {
+        callbacks.onToast?.(`已停止后续生图，保留本楼已生成的 ${nextRecord.shots.length} 张插图`, 'info');
+      }
+    } else {
+      callbacks.onToast?.(`本楼已追加完成，当前共 ${nextRecord.shots.length} 张插图`, 'ok');
+    }
+    return nextRecord;
+  } catch (err) {
+    if (isAbortErr(err, controller)) {
+      const cancelMeta = floorCancelMeta.get(idx);
+      if (!cancelMeta?.silent) {
+        callbacks.onToast?.(`已停止后续生图，保留本楼已生成的 ${nextRecord.shots.length} 张插图`, 'info');
+      }
+      return nextRecord;
+    }
+    throw err;
+  } finally {
+    floorAbortControllers.delete(idx);
+    floorCancelMeta.delete(idx);
+    busyFloors.delete(idx);
+    notifyBusyState();
+    clearFloorProgress(idx);
+    updateFloorButtonVisual(getFloorElement(idx), idx);
+    mountFloorIllustrations(idx);
   }
 }
 
 export async function redrawSingleShot(
   mesId,
   shotId,
-  { toggleEngine = false, overridePrompt = null, overrideOrientation = null } = {}
+  {
+    toggleEngine = false,
+    overrideStyleId = null,
+    overridePrompt = null,
+    overrideOrientation = null,
+    overrideMultiChar = null,
+    fetchImpl = globalThis.fetch,
+  } = {}
 ) {
   const idx = Number(mesId);
   const shotKey = `${idx}:${shotId}`;
@@ -879,24 +1240,62 @@ export async function redrawSingleShot(
   if (!shot) return null;
 
   const settings = getSettings();
-  const effectiveSettings = toggleEngine ? { ...settings, enginePolicy: 'auto_fallback' } : settings;
-  const targetStyle = toggleEngine
-    ? findAlternateEngineStyle(shot.styleId || settings.activeStyleId, settings)
-    : findStyleById(shot.styleId, settings) || getActiveStyle(settings);
+  const effectiveSettings =
+    toggleEngine || overrideStyleId ? { ...settings, enginePolicy: 'auto_fallback' } : settings;
+  const targetStyle = overrideStyleId
+    ? findStyleById(overrideStyleId, settings) || getActiveStyle(settings)
+    : toggleEngine
+      ? findAlternateEngineStyle(shot.styleId || settings.activeStyleId, settings)
+      : findStyleById(shot.styleId, settings) || getActiveStyle(settings);
 
-  const nextPrompt =
+  const hasMultiCharOverride = Boolean(
+    overrideMultiChar &&
+      typeof overrideMultiChar === 'object' &&
+      (typeof overrideMultiChar.cameraAndScene === 'string' || Array.isArray(overrideMultiChar.charCaptions))
+  );
+
+  let effectiveShot = shot;
+  let nextPrompt =
     typeof overridePrompt === 'string' && overridePrompt.trim()
       ? overridePrompt.trim()
       : shot.scenePrompt;
+
+  if (hasMultiCharOverride) {
+    const nextCameraAndScene = String(overrideMultiChar.cameraAndScene ?? shot.cameraAndScene ?? '').trim();
+    const nextCharCaptions = Array.isArray(overrideMultiChar.charCaptions)
+      ? overrideMultiChar.charCaptions
+          .map((c) => ({
+            caption: String(c?.caption || '').trim(),
+            neg: String(c?.neg || '').trim(),
+          }))
+          .filter((c) => c.caption.length > 0)
+      : Array.isArray(shot.charCaptions)
+        ? shot.charCaptions
+        : [];
+    const nextSceneNeg = String(overrideMultiChar.sceneNeg ?? shot.sceneNeg ?? '').trim();
+    nextPrompt = [nextCameraAndScene, ...nextCharCaptions.map((c) => c.caption)].filter(Boolean).join(', ') || shot.scenePrompt;
+    effectiveShot = {
+      ...shot,
+      cameraAndScene: nextCameraAndScene,
+      charCaptions: nextCharCaptions,
+      sceneNeg: nextSceneNeg,
+      scenePrompt: nextPrompt,
+      _manualPromptOverride: false,
+    };
+  } else if (overridePrompt) {
+    effectiveShot = { ...shot, scenePrompt: nextPrompt, _manualPromptOverride: true };
+  }
+
   const nextOrientation = overrideOrientation || shot.orientation || 'portrait';
 
   busyShots.add(shotKey);
+  notifyBusyState();
   mountFloorIllustrations(idx);
 
   try {
     const generated = await generateIllustrationWithNai({
       scenePrompt: nextPrompt,
-      shot: overridePrompt ? { ...shot, scenePrompt: nextPrompt, _manualPromptOverride: true } : shot,
+      shot: effectiveShot,
       floorText: info.msg.mes,
       orientation: nextOrientation,
       style: targetStyle,
@@ -906,7 +1305,10 @@ export async function redrawSingleShot(
       shotIndex: shot.shotIndex,
       onProgressNote: (note) => callbacks.onToast?.(note, 'info'),
       ctx,
+      fetchImpl,
     });
+
+    recordStyleUsage(generated.styleId || targetStyle.id);
 
     const newEntry = {
       imageUrl: generated.imageUrl,
@@ -920,6 +1322,11 @@ export async function redrawSingleShot(
     shot.history = [newEntry, ...existingHistory].slice(0, MAX_HISTORY);
     shot.activeHistoryIndex = 0;
     shot.scenePrompt = nextPrompt;
+    if (hasMultiCharOverride) {
+      shot.cameraAndScene = effectiveShot.cameraAndScene;
+      shot.charCaptions = effectiveShot.charCaptions;
+      shot.sceneNeg = effectiveShot.sceneNeg;
+    }
     shot.orientation = nextOrientation;
     shot.width = generated.width;
     shot.height = generated.height;
@@ -938,6 +1345,7 @@ export async function redrawSingleShot(
     return shot;
   } finally {
     busyShots.delete(shotKey);
+    notifyBusyState();
     mountFloorIllustrations(idx);
   }
 }

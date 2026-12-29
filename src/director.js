@@ -548,6 +548,55 @@ function buildCardContextSnippet(ctx) {
   return disambiguateAdultCostumePhrases(parts.join('\n\n'));
 }
 
+function createAbortError(message = '已中止分镜规划') {
+  const err = new Error(message);
+  err.name = 'AbortError';
+  return err;
+}
+
+function isAbortError(err, signal = null) {
+  return Boolean(signal?.aborted || err?.name === 'AbortError');
+}
+
+function sleepWithSignal(ms, signal = null) {
+  if (ms <= 0) return signal?.aborted ? Promise.reject(createAbortError()) : Promise.resolve();
+  if (signal?.aborted) return Promise.reject(createAbortError());
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+  });
+}
+
+export function resolveEffectiveShotCount(
+  cleanText,
+  paragraphCount,
+  settings = {},
+  customShotCount = null
+) {
+  if (
+    customShotCount !== null &&
+    customShotCount !== undefined &&
+    Number.isFinite(Number(customShotCount)) &&
+    Number(customShotCount) >= 1
+  ) {
+    return Math.max(1, Math.min(8, Math.round(Number(customShotCount))));
+  }
+  if (settings?.imagesPerFloorMode === 'auto') {
+    const cleanLen = String(cleanText || '').replace(/\s+/g, '').length;
+    const cap = Math.max(2, Math.min(8, Math.round(Number(settings?.autoMaxImagesPerFloor || 6))));
+    const pCap = Math.max(1, Number(paragraphCount) || 1);
+    return Math.max(1, Math.min(cap, pCap, Math.ceil(Math.max(1, cleanLen) / 550)));
+  }
+  return Math.max(1, Math.min(8, Math.round(Number(settings?.imagesPerFloor || 1))));
+}
+
 export function buildDirectorMessages({
   indexedText,
   paragraphCount,
@@ -561,6 +610,8 @@ export function buildDirectorMessages({
   runtime,
   promptAssemblyMode = 'classic',
   purifyStylePollutants = false,
+  excludeParagraphIndices = [],
+  paragraphRange = null,
 }) {
   const rollHash = generateRollHash();
   const maxChars = runtime?.maxPromptChars || 1650;
@@ -601,18 +652,36 @@ export function buildDirectorMessages({
     .filter(Boolean)
     .join('\n');
 
-  const stageInstruction =
+  const minP = Array.isArray(paragraphRange) && Number.isInteger(paragraphRange[0]) ? paragraphRange[0] : 1;
+  const maxP =
+    Array.isArray(paragraphRange) && Number.isInteger(paragraphRange[1])
+      ? paragraphRange[1]
+      : Math.max(1, paragraphCount);
+  const excludeList = Array.isArray(excludeParagraphIndices)
+    ? excludeParagraphIndices.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 1)
+    : [];
+  const excludeNote =
+    excludeList.length > 0
+      ? `请优先避开已配图段落 ${excludeList.map((n) => `[P${n}]`).join('、')}，从尚未配图的段落中挑选全新的画面瞬间。`
+      : '';
+
+  const stageInstructionBase =
     shotCount === 1
       ? '请从整段正文中挑选最具视觉表现力与情绪张力的 1 个核心定格瞬间，精准锚定其所属段落编号 paragraphIndex 与原文子串 anchorText。'
-      : `请按正文叙事时间轴从前到后切分为 ${shotCount} 个递进阶段（如起势/升温/转折/高潮余韵），严格满足 1 <= shot[0].paragraphIndex <= shot[1].paragraphIndex <= ... <= ${Math.max(1, paragraphCount)}；当总段落数 >= ${shotCount} 时，尽量分布在不同递进段落中，体现服装、肢体距离与情绪递进。`;
+      : `请按正文叙事时间轴从前到后切分为 ${shotCount} 个递进阶段（如起势/升温/转折/高潮余韵），严格满足 ${minP} <= shot[0].paragraphIndex <= shot[1].paragraphIndex <= ... <= ${maxP}；当总段落数 >= ${shotCount} 时，尽量分布在不同递进段落中，体现服装、肢体距离与情绪递进。`;
+  const stageInstruction = excludeNote ? `${stageInstructionBase}${excludeNote}` : stageInstructionBase;
 
   const purifyLine =
     purifyStylePollutants === true
       ? '\n8. 严禁混入 photorealistic、realistic、3d、3d render、cgi、unreal engine、blender 等写实画风污染词；年轻男女主角一律使用 1boy / 1girl（除非原文明确描写胡须大叔）；深肤色一律写 dark skin, tan，禁止写 deep skin。'
       : '';
   const classicPurifyLine = purifyLine ? purifyLine.replace(/^\n8\./, '\n9.') : '';
+  const creativeDirective =
+    typeof runtime?.creativeDirective === 'string' && runtime.creativeDirective.trim()
+      ? `\n\n【创意构图升维指令】\n${runtime.creativeDirective.trim()}`
+      : '';
 
-  const specUserMsg = isV4MultiChar
+  const specUserMsg = (isV4MultiChar
     ? [
         `请输出 ${shotCount} 张 NovelAI V4.5/V5 多角色独立分区分镜的 JSON 对象，结构如下：`,
         '{"characterLedger":[{"name":"角色名","visualLock":"固定英文骨相与当前穿搭"}],"shots":[{"shotIndex":1,"stageLabel":"起势 · 短标","titleZh":"12至22字无感叹号中文画题","paragraphIndex":1,"anchorText":"原文不含双引号精确子串","orientation":"portrait","isExplicit":false,"cameraAndScene":"1句精炼英文空间镜头与互动总述, 精确人数标签, 机位角度, 房间环境与平摊道具, 光影氛围, 核心互动Danbooru标签","characters":[{"caption":"仅以人数性别标签开头(如 1girl，严禁写角色名或拼音/英文音译名), 1句英文该角色自身姿势动作短句, 肤色发型发辫骨相, 当前精确服装纽扣鞋袜或赤足状态, 气质微表情, 1.35::核心动作与接触标签::","neg":"仅填与该角色当前实际特征相反的防串染英文词"}],"sceneNeg":"本幕环境与防分格禁忌英文词"}]}',
@@ -653,7 +722,7 @@ export function buildDirectorMessages({
           `6. 每条 scenePrompt 长度严禁超过 ${maxChars} 字符。`,
           '7. orientation 仅允许 portrait、landscape、square、cinema 四选一；所有中文字段（stageLabel、titleZh）严禁出现感叹号。',
           `8. 仅返回合法 JSON 本体，不要输出任何额外文字。${classicPurifyLine}`,
-        ].join('\n');
+        ].join('\n')) + creativeDirective;
 
   return [
     { role: 'system', content: systemPrompt },
@@ -701,7 +770,11 @@ export async function requestDirectorLlm({
   ctx = getContextSafe(),
   fetchImpl = globalThis.fetch,
   temperature = 0.7,
+  signal = null,
 }) {
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
   const runtime = resolveDirectorRuntime(settings);
 
   if (settings?.llmMode === 'tavern') {
@@ -722,11 +795,13 @@ export async function requestDirectorLlm({
     if (runtime.reasoningEffort && runtime.reasoningEffort !== 'none') {
       body.reasoning_effort = runtime.reasoningEffort;
     }
-    const res = await fetchImpl('/api/backends/chat-completions/generate', {
+    const reqInit = {
       method: 'POST',
       headers,
       body: JSON.stringify(body),
-    });
+    };
+    if (signal) reqInit.signal = signal;
+    const res = await fetchImpl('/api/backends/chat-completions/generate', reqInit);
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
       throw new Error(`酒馆主接口返回 HTTP ${res.status}${errText ? `: ${errText.slice(0, 140)}` : ''}`);
@@ -769,6 +844,9 @@ export async function requestDirectorLlm({
   for (let mIdx = 0; mIdx < modelCandidates.length; mIdx += 1) {
     const candidateModel = modelCandidates[mIdx];
     for (let i = 0; i < effortAttempts.length; i += 1) {
+      if (signal?.aborted) {
+        throw createAbortError();
+      }
       const effort = effortAttempts[i];
       const payload = {
         model: candidateModel,
@@ -780,11 +858,20 @@ export async function requestDirectorLlm({
         payload.reasoning_effort = effort;
       }
 
-      const res = await fetchImpl(endpoint, {
+      const reqInit = {
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
-      });
+      };
+      if (signal) reqInit.signal = signal;
+
+      let res;
+      try {
+        res = await fetchImpl(endpoint, reqInit);
+      } catch (err) {
+        if (isAbortError(err, signal)) throw createAbortError();
+        throw err;
+      }
 
       if (res.ok) {
         const textOut = await readChatCompletionResponse(res);
@@ -852,18 +939,23 @@ function extractRawCharacterEntries(item) {
 export async function planFloorShots({
   mesText,
   mesId = null,
-  shotCount = 1,
+  shotCount = null,
   settings,
   ctx = getContextSafe(),
   recentMessages = [],
+  excludeParagraphIndices = [],
+  signal = null,
   fetchImpl = globalThis.fetch,
 }) {
-  const { cleanText, paragraphs, indexedText } = purifyAndIndexFloorProse(mesText);
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+  const { cleanText, paragraphs } = purifyAndIndexFloorProse(mesText);
   if (paragraphs.length === 0) {
     throw new Error('当前楼层没有可用于分镜的正文内容');
   }
 
-  const count = Math.max(1, Math.min(4, Math.round(Number(shotCount || 1))));
+  const count = resolveEffectiveShotCount(cleanText, paragraphs.length, settings, shotCount);
   const runtime = resolveDirectorRuntime(settings);
   const charKey = getCurrentCharacterKey(ctx);
   const anchors = getCharacterAnchors(settings, charKey);
@@ -887,6 +979,10 @@ export async function planFloorShots({
     settings?.stripNamesakes !== false
       ? await collectWorldbookNamesakes({ cleanText, ctx, fetchImpl }).catch(() => [])
       : [];
+
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
 
   const knownNames = [
     ...anchors.flatMap((a) => [a.name, ...(a.aliases || [])]),
@@ -929,189 +1025,239 @@ export async function planFloorShots({
     .filter(Boolean)
     .join('\n');
 
-  const msgBuildOpts = {
-    indexedText,
-    paragraphCount: paragraphs.length,
-    shotCount: count,
-    anchors,
-    cardContext,
-    worldbookContext,
-    visualMemoryContext,
-    prevUserContext,
-    recentContext,
-    runtime,
-    promptAssemblyMode,
-    purifyStylePollutants: enhanceEnabled,
-  };
+  const validOrientations = new Set(['portrait', 'landscape', 'square', 'cinema']);
+  const baseNamesakes = [...collectNamesakeTerms(settings, ctx), ...wbNamesakes];
 
-  let messages = buildDirectorMessages(msgBuildOpts);
-  let rawResponse = await requestDirectorLlm({ messages, settings, ctx, fetchImpl });
-  const trimmedResp = String(rawResponse || '').trim();
-  if (
-    (!trimmedResp.includes('{') && !trimmedResp.includes('[')) ||
-    REFUSAL_RESPONSE_RE.test(trimmedResp)
-  ) {
-    messages = buildDirectorMessages(msgBuildOpts);
-    rawResponse = await requestDirectorLlm({
-      messages,
-      settings,
-      ctx,
-      fetchImpl,
-      temperature: 0.4,
-    });
-  }
+  const runWave = async (waveParagraphs, waveCount, waveExcludes) => {
+    const waveIndexedText = waveParagraphs.map((p) => `[P${p.index}] ${p.text}`).join('\n');
+    const minP = waveParagraphs[0]?.index || 1;
+    const maxP = waveParagraphs[waveParagraphs.length - 1]?.index || paragraphs.length;
 
-  const parsed = extractJsonPayload(rawResponse);
-  const rawShots = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.shots) ? parsed.shots : [];
-  if (rawShots.length === 0) {
-    throw new Error('导演模型未返回有效的分镜数组');
-  }
+    const msgBuildOpts = {
+      indexedText: waveIndexedText,
+      paragraphCount: waveParagraphs.length,
+      shotCount: waveCount,
+      anchors,
+      cardContext,
+      worldbookContext,
+      visualMemoryContext,
+      prevUserContext,
+      recentContext,
+      runtime,
+      promptAssemblyMode,
+      purifyStylePollutants: enhanceEnabled,
+      excludeParagraphIndices: waveExcludes,
+      paragraphRange: [minP, maxP],
+    };
 
-  const ledgerNamesakes = [];
-  if (settings?.stripNamesakes !== false && Array.isArray(parsed?.characterLedger)) {
-    const ledgerStop = new Set([
-      'girl', 'boy', 'man', 'woman', 'male', 'female', 'char', 'character',
-      'user', 'npc', 'student', 'teacher', 'lady', 'person', 'people',
-    ]);
-    for (const item of parsed.characterLedger) {
-      const nameStr = String(item?.name || '');
-      const matches = nameStr.match(/[A-Za-z][A-Za-z0-9'-]{2,24}/g) || [];
-      for (const m of matches) {
-        if (!ledgerStop.has(m.toLowerCase())) ledgerNamesakes.push(m);
+    let messages = buildDirectorMessages(msgBuildOpts);
+    let rawResponse = await requestDirectorLlm({ messages, settings, ctx, fetchImpl, signal });
+    const trimmedResp = String(rawResponse || '').trim();
+    if (
+      (!trimmedResp.includes('{') && !trimmedResp.includes('[')) ||
+      REFUSAL_RESPONSE_RE.test(trimmedResp)
+    ) {
+      if (signal?.aborted) throw createAbortError();
+      messages = buildDirectorMessages(msgBuildOpts);
+      rawResponse = await requestDirectorLlm({
+        messages,
+        settings,
+        ctx,
+        fetchImpl,
+        temperature: 0.4,
+        signal,
+      });
+    }
+
+    const parsed = extractJsonPayload(rawResponse);
+    const rawShots = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.shots) ? parsed.shots : [];
+    if (rawShots.length === 0) {
+      throw new Error('导演模型未返回有效的分镜数组');
+    }
+
+    const ledgerNamesakes = [];
+    if (settings?.stripNamesakes !== false && Array.isArray(parsed?.characterLedger)) {
+      const ledgerStop = new Set([
+        'girl', 'boy', 'man', 'woman', 'male', 'female', 'char', 'character',
+        'user', 'npc', 'student', 'teacher', 'lady', 'person', 'people',
+      ]);
+      for (const item of parsed.characterLedger) {
+        const nameStr = String(item?.name || '');
+        const matches = nameStr.match(/[A-Za-z][A-Za-z0-9'-]{2,24}/g) || [];
+        for (const m of matches) {
+          if (!ledgerStop.has(m.toLowerCase())) ledgerNamesakes.push(m);
+        }
       }
     }
-  }
 
-  const namesakes = Array.from(
-    new Set([...collectNamesakeTerms(settings, ctx), ...wbNamesakes, ...ledgerNamesakes])
-  );
-  const validOrientations = new Set(['portrait', 'landscape', 'square', 'cinema']);
-  const totalP = paragraphs.length;
-  const sanitizeOpts = {
-    stripNamesakes: settings?.stripNamesakes !== false,
-    namesakes,
-    purifyStylePollutants: enhanceEnabled,
-    floorText: cleanText,
+    const namesakes = Array.from(new Set([...baseNamesakes, ...ledgerNamesakes]));
+    const sanitizeOpts = {
+      stripNamesakes: settings?.stripNamesakes !== false,
+      namesakes,
+      purifyStylePollutants: enhanceEnabled,
+      floorText: cleanText,
+    };
+
+    let prevParagraph = minP;
+    const waveLen = waveParagraphs.length;
+    const normalized = rawShots.slice(0, waveCount).map((item, idx) => {
+      const fallbackOffset = Math.min(
+        waveLen - 1,
+        Math.max(0, Math.round(((idx + 1) * waveLen) / waveCount) - 1)
+      );
+      const fallbackP = waveParagraphs[fallbackOffset]?.index || minP;
+      let pIdx = Number(item?.paragraphIndex);
+      if (!Number.isFinite(pIdx) || pIdx < minP || pIdx > maxP) {
+        pIdx = fallbackP;
+      }
+      pIdx = Math.max(prevParagraph, Math.min(maxP, Math.round(pIdx)));
+      prevParagraph = pIdx;
+
+      const isExplicit = Boolean(item?.isExplicit);
+      let camera = '';
+      let characters = '';
+      let action = '';
+      let outfitProps = '';
+      let cameraAndScene = '';
+      let charCaptions = [];
+      let sceneNeg = '';
+      let rawScene = '';
+
+      if (promptAssemblyMode === 'v4_multi_char') {
+        cameraAndScene = item?.cameraAndScene
+          ? sanitizeGeneratedScenePrompt(item.cameraAndScene, { ...sanitizeOpts, maxPromptChars: 680 })
+          : '';
+        sceneNeg = item?.sceneNeg
+          ? sanitizeGeneratedScenePrompt(item.sceneNeg, { ...sanitizeOpts, maxPromptChars: 360 })
+          : '';
+        const rawChars = extractRawCharacterEntries(item).slice(0, runtime.maxFocalSubjects || 3);
+        charCaptions = rawChars
+          .map((c) => {
+            const cap = sanitizeGeneratedScenePrompt(c.caption, { ...sanitizeOpts, maxPromptChars: 680 });
+            if (!cap) return null;
+            const cleanNeg = c.neg
+              ? sanitizeGeneratedScenePrompt(c.neg, { ...sanitizeOpts, maxPromptChars: 320 })
+              : '';
+            return {
+              caption: cap,
+              neg: pruneContradictoryCharNeg(cap, cleanNeg),
+            };
+          })
+          .filter(Boolean);
+
+        const combinedMulti = [cameraAndScene, ...charCaptions.map((c) => c.caption)]
+          .filter(Boolean)
+          .join(', ');
+        rawScene = String(combinedMulti || item?.scenePrompt || item?.prompt || '').trim();
+      } else if (promptAssemblyMode === 'agy_five_slot') {
+        camera = item?.camera
+          ? sanitizeGeneratedScenePrompt(item.camera, { ...sanitizeOpts, maxPromptChars: 360 })
+          : '';
+        characters = item?.characters
+          ? sanitizeGeneratedScenePrompt(item.characters, { ...sanitizeOpts, maxPromptChars: 520 })
+          : '';
+        action = item?.action
+          ? sanitizeGeneratedScenePrompt(item.action, { ...sanitizeOpts, maxPromptChars: 720 })
+          : '';
+        outfitProps = item?.outfitProps
+          ? sanitizeGeneratedScenePrompt(item.outfitProps, { ...sanitizeOpts, maxPromptChars: 480 })
+          : '';
+        const combinedFromSlots = [camera, characters, action, outfitProps].filter(Boolean).join(', ');
+        rawScene = String(item?.scenePrompt || item?.prompt || combinedFromSlots || '').trim();
+      } else {
+        rawScene = String(item?.scenePrompt || item?.prompt || '').trim();
+      }
+
+      const scenePrompt = sanitizeGeneratedScenePrompt(rawScene, {
+        ...sanitizeOpts,
+        maxPromptChars: runtime.maxPromptChars,
+      });
+      if (!scenePrompt) {
+        throw new Error(`第 ${idx + 1} 张分镜缺少有效的英文视觉标签`);
+      }
+
+      const orientation = validOrientations.has(item?.orientation)
+        ? item.orientation
+        : 'portrait';
+
+      const pText = paragraphs[pIdx - 1]?.text || '';
+      const stageLabel = stripExclamation(item?.stageLabel || `阶段 ${idx + 1}`).slice(0, 22);
+      const titleZh = stripExclamation(item?.titleZh || pText.slice(0, 18) || `场景定格 ${idx + 1}`).slice(0, 28);
+
+      const normP = pText.replace(/[\s“”"'‘’`.,，。\uff01?\uff1f!：:;；\-—()（）【】]+/g, '').toLowerCase();
+      let anchorText = String(item?.anchorText || '').trim().slice(0, 32);
+      const normAnchor = anchorText.replace(/[\s“”"'‘’`.,，。\uff01?\uff1f!：:;；\-—()（）【】]+/g, '').toLowerCase();
+      if (!anchorText || !normAnchor || (normP && !normP.includes(normAnchor))) {
+        anchorText = pText.replace(/[“”"'‘’`]+/g, '').trim().slice(0, 22);
+      }
+
+      const shotObj = {
+        id: `shot_${idx + 1}_${Date.now().toString(36)}`,
+        shotIndex: idx + 1,
+        stageLabel,
+        titleZh,
+        paragraphIndex: pIdx,
+        anchorText,
+        orientation,
+        scenePrompt,
+      };
+      if (promptAssemblyMode === 'v4_multi_char') {
+        shotObj.cameraAndScene = cameraAndScene;
+        shotObj.charCaptions = charCaptions;
+        shotObj.sceneNeg = sceneNeg;
+        shotObj.isExplicit = isExplicit;
+      } else if (promptAssemblyMode === 'agy_five_slot') {
+        shotObj.camera = camera;
+        shotObj.characters = characters;
+        shotObj.action = action;
+        shotObj.outfitProps = outfitProps;
+        shotObj.isExplicit = isExplicit;
+      }
+      return shotObj;
+    });
+
+    return { shots: normalized, rawResponse };
   };
 
-  let prevParagraph = 1;
-  const normalizedShots = rawShots.slice(0, count).map((item, idx) => {
-    const fallbackP = Math.min(
-      totalP,
-      Math.max(1, Math.round(((idx + 1) * totalP) / count))
-    );
-    let pIdx = Number(item?.paragraphIndex);
-    if (!Number.isFinite(pIdx) || pIdx < 1) pIdx = fallbackP;
-    pIdx = Math.max(prevParagraph, Math.min(totalP, Math.round(pIdx)));
-    prevParagraph = pIdx;
+  let mergedShots = [];
+  let rawResponseCombined = '';
 
-    const isExplicit = Boolean(item?.isExplicit);
-    let camera = '';
-    let characters = '';
-    let action = '';
-    let outfitProps = '';
-    let cameraAndScene = '';
-    let charCaptions = [];
-    let sceneNeg = '';
-    let rawScene = '';
+  if (count >= 5 && paragraphs.length >= 2) {
+    const mid = Math.ceil(paragraphs.length / 2);
+    const wave1Paragraphs = paragraphs.slice(0, mid);
+    const wave2Paragraphs = paragraphs.slice(mid);
+    const c1 = Math.ceil(count / 2);
+    const c2 = count - c1;
+    const wave1Excludes = (excludeParagraphIndices || []).filter((n) => n <= mid);
+    const wave2Excludes = (excludeParagraphIndices || []).filter((n) => n > mid);
 
-    if (promptAssemblyMode === 'v4_multi_char') {
-      cameraAndScene = item?.cameraAndScene
-        ? sanitizeGeneratedScenePrompt(item.cameraAndScene, { ...sanitizeOpts, maxPromptChars: 680 })
-        : '';
-      sceneNeg = item?.sceneNeg
-        ? sanitizeGeneratedScenePrompt(item.sceneNeg, { ...sanitizeOpts, maxPromptChars: 360 })
-        : '';
-      const rawChars = extractRawCharacterEntries(item).slice(0, runtime.maxFocalSubjects || 3);
-      charCaptions = rawChars
-        .map((c) => {
-          const cap = sanitizeGeneratedScenePrompt(c.caption, { ...sanitizeOpts, maxPromptChars: 680 });
-          if (!cap) return null;
-          const cleanNeg = c.neg
-            ? sanitizeGeneratedScenePrompt(c.neg, { ...sanitizeOpts, maxPromptChars: 320 })
-            : '';
-          return {
-            caption: cap,
-            neg: pruneContradictoryCharNeg(cap, cleanNeg),
-          };
-        })
-        .filter(Boolean);
+    const w1 = await runWave(wave1Paragraphs, c1, wave1Excludes);
+    const waveDelayMs = Math.max(0, Number(settings?._waveDelayMs ?? 800));
+    await sleepWithSignal(waveDelayMs, signal);
+    const w2 = await runWave(wave2Paragraphs, c2, wave2Excludes);
 
-      const combinedMulti = [cameraAndScene, ...charCaptions.map((c) => c.caption)]
-        .filter(Boolean)
-        .join(', ');
-      rawScene = String(combinedMulti || item?.scenePrompt || item?.prompt || '').trim();
-    } else if (promptAssemblyMode === 'agy_five_slot') {
-      camera = item?.camera
-        ? sanitizeGeneratedScenePrompt(item.camera, { ...sanitizeOpts, maxPromptChars: 360 })
-        : '';
-      characters = item?.characters
-        ? sanitizeGeneratedScenePrompt(item.characters, { ...sanitizeOpts, maxPromptChars: 520 })
-        : '';
-      action = item?.action
-        ? sanitizeGeneratedScenePrompt(item.action, { ...sanitizeOpts, maxPromptChars: 720 })
-        : '';
-      outfitProps = item?.outfitProps
-        ? sanitizeGeneratedScenePrompt(item.outfitProps, { ...sanitizeOpts, maxPromptChars: 480 })
-        : '';
-      const combinedFromSlots = [camera, characters, action, outfitProps].filter(Boolean).join(', ');
-      rawScene = String(item?.scenePrompt || item?.prompt || combinedFromSlots || '').trim();
-    } else {
-      rawScene = String(item?.scenePrompt || item?.prompt || '').trim();
-    }
-
-    const scenePrompt = sanitizeGeneratedScenePrompt(rawScene, {
-      ...sanitizeOpts,
-      maxPromptChars: runtime.maxPromptChars,
-    });
-    if (!scenePrompt) {
-      throw new Error(`第 ${idx + 1} 张分镜缺少有效的英文视觉标签`);
-    }
-
-    const orientation = validOrientations.has(item?.orientation)
-      ? item.orientation
-      : 'portrait';
-
-    const pText = paragraphs[pIdx - 1]?.text || '';
-    const stageLabel = stripExclamation(item?.stageLabel || `阶段 ${idx + 1}`).slice(0, 22);
-    const titleZh = stripExclamation(item?.titleZh || pText.slice(0, 18) || `场景定格 ${idx + 1}`).slice(0, 28);
-
-    const normP = pText.replace(/[\s“”"'‘’`.,，。\uff01?\uff1f!：:;；\-—()（）【】]+/g, '').toLowerCase();
-    let anchorText = String(item?.anchorText || '').trim().slice(0, 32);
-    const normAnchor = anchorText.replace(/[\s“”"'‘’`.,，。\uff01?\uff1f!：:;；\-—()（）【】]+/g, '').toLowerCase();
-    if (!anchorText || !normAnchor || (normP && !normP.includes(normAnchor))) {
-      anchorText = pText.replace(/[“”"'‘’`]+/g, '').trim().slice(0, 22);
-    }
-
-    const shotObj = {
-      id: `shot_${idx + 1}_${Date.now().toString(36)}`,
+    const stamp = Date.now().toString(36);
+    mergedShots = [...w1.shots, ...w2.shots].map((s, idx) => ({
+      ...s,
+      id: `shot_${idx + 1}_${stamp}_${idx}`,
       shotIndex: idx + 1,
-      stageLabel,
-      titleZh,
-      paragraphIndex: pIdx,
-      anchorText,
-      orientation,
-      scenePrompt,
-    };
-    if (promptAssemblyMode === 'v4_multi_char') {
-      shotObj.cameraAndScene = cameraAndScene;
-      shotObj.charCaptions = charCaptions;
-      shotObj.sceneNeg = sceneNeg;
-      shotObj.isExplicit = isExplicit;
-    } else if (promptAssemblyMode === 'agy_five_slot') {
-      shotObj.camera = camera;
-      shotObj.characters = characters;
-      shotObj.action = action;
-      shotObj.outfitProps = outfitProps;
-      shotObj.isExplicit = isExplicit;
-    }
-    return shotObj;
-  });
+    }));
+    rawResponseCombined = `${w1.rawResponse}\n---\n${w2.rawResponse}`;
+  } else {
+    const single = await runWave(paragraphs, count, excludeParagraphIndices);
+    const stamp = Date.now().toString(36);
+    mergedShots = single.shots.map((s, idx) => ({
+      ...s,
+      id: `shot_${idx + 1}_${stamp}_${idx}`,
+      shotIndex: idx + 1,
+    }));
+    rawResponseCombined = single.rawResponse;
+  }
 
   return {
-    shots: normalizedShots,
+    shots: mergedShots,
     paragraphs,
-    rawResponse,
+    rawResponse: rawResponseCombined,
     directorPreset: runtime.preset.id,
   };
 }

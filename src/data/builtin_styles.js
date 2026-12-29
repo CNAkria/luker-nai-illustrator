@@ -19,6 +19,10 @@ export const STYLE_CATEGORIES = [
     "label": "正剧电影谱系"
   },
   {
+    "id": "doujin_masters",
+    "label": "本子名家(16)"
+  },
+  {
     "id": "custom",
     "label": "自建 / 原图提取"
   }
@@ -78,7 +82,23 @@ export const BUNDLED_PREVIEW_STYLE_IDS = new Set([
   "st37-sigea-s1-dusk-v45",
   "st38-sigea-quinn-cyan-v5",
   "st39-sigea-uday-clean-v45",
-  "st40-sigea-stormpeak-epic-v45"
+  "st40-sigea-stormpeak-epic-v45",
+  "ba01-ratatatat74-v45",
+  "ba01-ratatatat74-v5",
+  "ba02-terasumc-v45",
+  "ba02-terasumc-v5",
+  "ba03-asanagi-v45",
+  "ba03-asanagi-v5",
+  "ba04-laliberte-v45",
+  "ba04-laliberte-v5",
+  "ba05-chihel-v45",
+  "ba05-chihel-v5",
+  "ba06-dawalixi-v45",
+  "ba06-dawalixi-v5",
+  "ba07-saiakudevil-v45",
+  "ba07-saiakudevil-v5",
+  "ba08-potions-v45",
+  "ba08-potions-v5"
 ]);
 
 export const BUILTIN_STYLES = [
@@ -1212,6 +1232,342 @@ export const BUILTIN_STYLES = [
       "scale": 5.8,
       "cfgRescale": 0.24,
       "sampler": "k_euler_ancestral",
+      "scheduler": "karras",
+      "variety": false
+    }
+  },
+  {
+    "id": "ba01-ratatatat74-v45",
+    "name": "本子名家 A01 · Ratatatat74 浓汗油光肉感 (V4.5)",
+    "category": "doujin_masters",
+    "badge": "双原生王牌 · V4.5",
+    "engine": "v45",
+    "model": "nai-diffusion-4-5-full",
+    "pairedFallbackId": "ba01-ratatatat74-v45",
+    "description": "Ratatatat74 (第一梯队 · V4.5/V5 双满血原生)：韩系重油汗高光、丰腴肉感、潮红崩溃泪眼与强烈明暗体积",
+    "prefixPrompt": "1.4::artist:ratatatat74 ::, 1.1::artist:sos_adult::, 0.8::artist:bm94199 ::, 0.7::artist:xipa::, -3::artist collaboration::, year 2025, glossy skin, wet skin sheen, rich subsurface skin shading, skindentation, dramatic chiaroscuro, masterpiece, best quality, very aesthetic, absurdres",
+    "suffixPrompt": "very aesthetic, masterpiece, no text",
+    "negativePrompt": "lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, split screen, comic, manga, panels, 4koma, 2koma, inset, border, frame, speech bubble, thought bubble, dialogue, text, english text, chinese text, japanese text, korean text, watermark, signature, username, logo, character sheet, reference sheet, turnaround, chibi, loli, shota, child, childish, bad anatomy, bad proportions, bad hands, bad feet, extra digits, missing fingers, fused fingers, extra limbs, missing limbs, deformed, disfigured, mutated hands, wrong toes, bad perspective, blurry, upscaled, censored, mosaic censoring, bar censor, light rays censor",
+    "params": {
+      "steps": 28,
+      "scale": 6.0,
+      "cfgRescale": 0.3,
+      "sampler": "k_euler_ancestral",
+      "scheduler": "karras",
+      "variety": false
+    }
+  },
+  {
+    "id": "ba01-ratatatat74-v5",
+    "name": "本子名家 A01 · Ratatatat74 浓汗油光肉感 (V5)",
+    "category": "doujin_masters",
+    "badge": "双原生王牌 · V5",
+    "engine": "v5",
+    "model": "nai-diffusion-5-full",
+    "pairedFallbackId": "ba01-ratatatat74-v45",
+    "description": "Ratatatat74 (第一梯队 · V4.5/V5 双满血原生)：韩系重油汗高光、丰腴肉感、潮红崩溃泪眼与强烈明暗体积",
+    "prefixPrompt": "1.35::artist:ratatatat74 ::, 1.05::artist:sos_adult::, 0.75::artist:bm94199 ::, 0.65::artist:xipa::, -3::artist collaboration::, year 2025, newest, high complexity, glossy skin, wet skin sheen, skindentation, dramatic chiaroscuro, rich volumetric shading, masterpiece, best quality, very aesthetic, absurdres",
+    "suffixPrompt": "very aesthetic, masterpiece, no text",
+    "negativePrompt": "lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, normal quality, jpeg artifacts, compression artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, screentones, monochrome, greyscale, multiple views, split screen, comic, manga, panels, 4koma, 2koma, inset, border, frame, zoom layer, picture-in-picture, cutout, horizontal split, two panels, speech bubble, thought bubble, dialogue, text, watermark, signature, username, logo, character sheet, reference sheet, turnaround, variant set, chibi, toon, loli, shota, child, childish, bad anatomy, distorted anatomy, bad proportions, bad hands, bad feet, mutated hands, extra fingers, missing fingers, fused fingers, extra limbs, missing limbs, wrong toes, deformed, disfigured, blurry, unfinished, censored, mosaic censoring, bar censor",
+    "params": {
+      "steps": 28,
+      "scale": 5.8,
+      "cfgRescale": 0.22,
+      "sampler": "k_euler_ancestral",
+      "scheduler": "karras",
+      "variety": false
+    }
+  },
+  {
+    "id": "ba02-terasumc-v45",
+    "name": "本子名家 A02 · Terasu MC 镜面乳胶高反光 (V4.5)",
+    "category": "doujin_masters",
+    "badge": "胶衣本命 · V4.5",
+    "engine": "v45",
+    "model": "nai-diffusion-4-5-full",
+    "pairedFallbackId": "ba02-terasumc-v45",
+    "description": "Terasu MC (第一梯队 · V4.5/V5 双满血原生)：液态镜面乳胶衣、紧身皮革张力折光与黑丝勒肉高光",
+    "prefixPrompt": "1.35::artist:terasu_mc::, 0.9::artist:sos_adult::, 0.75::artist:dino_(dinoartforame)::, 0.6::artist:jagaimo_(kkamja)::, -3::artist collaboration::, year 2025, sharp specular highlights, high-contrast glossy reflections, crisp tension fold shading, skindentation, glossy skin, masterpiece, best quality, very aesthetic, absurdres",
+    "suffixPrompt": "very aesthetic, masterpiece, no text",
+    "negativePrompt": "lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, split screen, comic, manga, panels, 4koma, 2koma, inset, border, frame, speech bubble, thought bubble, dialogue, text, english text, chinese text, japanese text, korean text, watermark, signature, username, logo, character sheet, reference sheet, turnaround, chibi, loli, shota, child, childish, bad anatomy, bad proportions, bad hands, bad feet, extra digits, missing fingers, fused fingers, extra limbs, missing limbs, deformed, disfigured, mutated hands, wrong toes, bad perspective, blurry, upscaled, censored, mosaic censoring, bar censor, light rays censor",
+    "params": {
+      "steps": 28,
+      "scale": 6.2,
+      "cfgRescale": 0.3,
+      "sampler": "k_dpmpp_2m_sde",
+      "scheduler": "karras",
+      "variety": false
+    }
+  },
+  {
+    "id": "ba02-terasumc-v5",
+    "name": "本子名家 A02 · Terasu MC 镜面乳胶高反光 (V5)",
+    "category": "doujin_masters",
+    "badge": "胶衣本命 · V5",
+    "engine": "v5",
+    "model": "nai-diffusion-5-full",
+    "pairedFallbackId": "ba02-terasumc-v45",
+    "description": "Terasu MC (第一梯队 · V4.5/V5 双满血原生)：液态镜面乳胶衣、紧身皮革张力折光与黑丝勒肉高光",
+    "prefixPrompt": "1.35::artist:terasu_mc::, 0.85::artist:sos_adult::, 0.7::artist:dino_(dinoartforame)::, 0.6::artist:pigeon666 ::, -3::artist collaboration::, year 2025, newest, high complexity, razor-sharp specular highlights, liquid-mirror material reflections, skindentation, supple skin shading, masterpiece, best quality, very aesthetic, absurdres",
+    "suffixPrompt": "very aesthetic, masterpiece, no text",
+    "negativePrompt": "lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, normal quality, jpeg artifacts, compression artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, screentones, monochrome, greyscale, multiple views, split screen, comic, manga, panels, 4koma, 2koma, inset, border, frame, zoom layer, picture-in-picture, cutout, horizontal split, two panels, speech bubble, thought bubble, dialogue, text, watermark, signature, username, logo, character sheet, reference sheet, turnaround, variant set, chibi, toon, loli, shota, child, childish, bad anatomy, distorted anatomy, bad proportions, bad hands, bad feet, mutated hands, extra fingers, missing fingers, fused fingers, extra limbs, missing limbs, wrong toes, deformed, disfigured, blurry, unfinished, censored, mosaic censoring, bar censor",
+    "params": {
+      "steps": 28,
+      "scale": 5.8,
+      "cfgRescale": 0.22,
+      "sampler": "k_dpmpp_2m_sde",
+      "scheduler": "karras",
+      "variety": false
+    }
+  },
+  {
+    "id": "ba03-asanagi-v45",
+    "name": "本子名家 A03 · 朝凪 Asanagi 狂气锐线雌堕 (V4.5)",
+    "category": "doujin_masters",
+    "badge": "阿黑颜宗师 · V4.5",
+    "engine": "v45",
+    "model": "nai-diffusion-4-5-full",
+    "pairedFallbackId": "ba03-asanagi-v45",
+    "description": "Asanagi / 朝凪 (第一梯队 · V4.5/V5 双满血原生)：粗黑锐利轮廓线、极端雌堕阿黑颜张力与饱满体块挤压",
+    "prefixPrompt": "1.3::artist:asanagi::, 0.9::artist:ratatatat74 ::, 0.8::artist:oda_non::, 0.6::artist:bunchi::, -2.5::monochrome, greyscale::, -3::artist collaboration::, year 2025, full color, bold crisp ink lineart, intense expressive shading, high-contrast erotic anime coloring, glossy sweat sheen, masterpiece, best quality, very aesthetic, absurdres",
+    "suffixPrompt": "very aesthetic, masterpiece, no text",
+    "negativePrompt": "lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, split screen, comic, manga, panels, 4koma, 2koma, inset, border, frame, speech bubble, thought bubble, dialogue, text, english text, chinese text, japanese text, korean text, watermark, signature, username, logo, character sheet, reference sheet, turnaround, chibi, loli, shota, child, childish, bad anatomy, bad proportions, bad hands, bad feet, extra digits, missing fingers, fused fingers, extra limbs, missing limbs, deformed, disfigured, mutated hands, wrong toes, bad perspective, blurry, upscaled, censored, mosaic censoring, bar censor, light rays censor",
+    "params": {
+      "steps": 28,
+      "scale": 6.2,
+      "cfgRescale": 0.3,
+      "sampler": "k_euler_ancestral",
+      "scheduler": "karras",
+      "variety": false
+    }
+  },
+  {
+    "id": "ba03-asanagi-v5",
+    "name": "本子名家 A03 · 朝凪 Asanagi 狂气锐线雌堕 (V5)",
+    "category": "doujin_masters",
+    "badge": "阿黑颜宗师 · V5",
+    "engine": "v5",
+    "model": "nai-diffusion-5-full",
+    "pairedFallbackId": "ba03-asanagi-v45",
+    "description": "Asanagi / 朝凪 (第一梯队 · V4.5/V5 双满血原生)：粗黑锐利轮廓线、极端雌堕阿黑颜张力与饱满体块挤压",
+    "prefixPrompt": "1.28::artist:asanagi::, 0.85::artist:ratatatat74 ::, 0.75::artist:oda_non::, 0.6::artist:akita_hika::, -2.5::monochrome, greyscale::, -3::artist collaboration::, year 2025, newest, full color, high complexity, bold razor-crisp lineart, high-impact anatomical volume shading, glossy sweat highlights, masterpiece, best quality, very aesthetic, absurdres",
+    "suffixPrompt": "very aesthetic, masterpiece, no text",
+    "negativePrompt": "lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, normal quality, jpeg artifacts, compression artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, screentones, monochrome, greyscale, multiple views, split screen, comic, manga, panels, 4koma, 2koma, inset, border, frame, zoom layer, picture-in-picture, cutout, horizontal split, two panels, speech bubble, thought bubble, dialogue, text, watermark, signature, username, logo, character sheet, reference sheet, turnaround, variant set, chibi, toon, loli, shota, child, childish, bad anatomy, distorted anatomy, bad proportions, bad hands, bad feet, mutated hands, extra fingers, missing fingers, fused fingers, extra limbs, missing limbs, wrong toes, deformed, disfigured, blurry, unfinished, censored, mosaic censoring, bar censor",
+    "params": {
+      "steps": 28,
+      "scale": 5.8,
+      "cfgRescale": 0.2,
+      "sampler": "k_euler_ancestral",
+      "scheduler": "karras",
+      "variety": false
+    }
+  },
+  {
+    "id": "ba04-laliberte-v45",
+    "name": "本子名家 A04 · Laliberte 全彩韩漫丰润厚涂 (V4.5)",
+    "category": "doujin_masters",
+    "badge": "韩漫混串 · V4.5",
+    "engine": "v45",
+    "model": "nai-diffusion-4-5-full",
+    "pairedFallbackId": "ba04-laliberte-v45",
+    "description": "Laliberte (第二梯队 · V5 原生收录 / V4.5 韩漫混串)：全彩韩漫温润厚涂、成熟人妻丰腴肉体与水润唇肤光泽",
+    "prefixPrompt": "1.15::artist:laliberte::, 1.25::artist:ratatatat74 ::, 1.05::artist:bm94199 ::, 0.9::artist:sos_adult::, 0.7::artist:xipa::, -3::artist collaboration::, year 2024, year 2025, full-color Korean webtoon erotic shading, soft subsurface skin glow, luscious glossy shading, smooth painterly gradients, masterpiece, best quality, very aesthetic, absurdres",
+    "suffixPrompt": "very aesthetic, masterpiece, no text",
+    "negativePrompt": "lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, split screen, comic, manga, panels, 4koma, 2koma, inset, border, frame, speech bubble, thought bubble, dialogue, text, english text, chinese text, japanese text, korean text, watermark, signature, username, logo, character sheet, reference sheet, turnaround, chibi, loli, shota, child, childish, bad anatomy, bad proportions, bad hands, bad feet, extra digits, missing fingers, fused fingers, extra limbs, missing limbs, deformed, disfigured, mutated hands, wrong toes, bad perspective, blurry, upscaled, censored, mosaic censoring, bar censor, light rays censor",
+    "params": {
+      "steps": 28,
+      "scale": 6.0,
+      "cfgRescale": 0.28,
+      "sampler": "k_euler_ancestral",
+      "scheduler": "karras",
+      "variety": false
+    }
+  },
+  {
+    "id": "ba04-laliberte-v5",
+    "name": "本子名家 A04 · Laliberte 全彩韩漫丰润厚涂 (V5)",
+    "category": "doujin_masters",
+    "badge": "V5原生韩漫 · V5",
+    "engine": "v5",
+    "model": "nai-diffusion-5-full",
+    "pairedFallbackId": "ba04-laliberte-v45",
+    "description": "Laliberte (第二梯队 · V5 原生收录 / V4.5 韩漫混串)：全彩韩漫温润厚涂、成熟人妻丰腴肉体与水润唇肤光泽",
+    "prefixPrompt": "1.4::artist:laliberte::, 0.85::artist:ratatatat74 ::, 0.75::artist:sos_adult::, 0.65::artist:bm94199 ::, -3::artist collaboration::, year 2025, newest, high complexity, full-color Korean webtoon erotic illustration, supple glossy skin shading, warm ambient rim light, masterpiece, best quality, very aesthetic, absurdres",
+    "suffixPrompt": "very aesthetic, masterpiece, no text",
+    "negativePrompt": "lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, normal quality, jpeg artifacts, compression artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, screentones, monochrome, greyscale, multiple views, split screen, comic, manga, panels, 4koma, 2koma, inset, border, frame, zoom layer, picture-in-picture, cutout, horizontal split, two panels, speech bubble, thought bubble, dialogue, text, watermark, signature, username, logo, character sheet, reference sheet, turnaround, variant set, chibi, toon, loli, shota, child, childish, bad anatomy, distorted anatomy, bad proportions, bad hands, bad feet, mutated hands, extra fingers, missing fingers, fused fingers, extra limbs, missing limbs, wrong toes, deformed, disfigured, blurry, unfinished, censored, mosaic censoring, bar censor",
+    "params": {
+      "steps": 28,
+      "scale": 5.8,
+      "cfgRescale": 0.2,
+      "sampler": "k_euler_ancestral",
+      "scheduler": "karras",
+      "variety": false
+    }
+  },
+  {
+    "id": "ba05-chihel-v45",
+    "name": "本子名家 A05 · Chihel 韩系高光沙漏肉感 (V4.5)",
+    "category": "doujin_masters",
+    "badge": "高光沙漏 · V4.5",
+    "engine": "v45",
+    "model": "nai-diffusion-4-5-full",
+    "pairedFallbackId": "ba05-chihel-v45",
+    "description": "Chihel / 치헬 (第二梯队 · V5 原生收录 / 社区复合串)：韩系高光柔滑沙漏肉感、紧身衣臀腿张力与潮红微表情",
+    "prefixPrompt": "1.25::artist:chihel::, 0.95::artist:sos_adult::, 0.85::artist:ie_(raarami)::, 0.75::artist:xipa::, 0.65::artist:terasu_mc::, -3::artist collaboration::, year 2025, glossy skin, skindentation, rich specular highlights, smooth Korean semi-impasto erotic rendering, deep contrast shading, masterpiece, best quality, very aesthetic, absurdres",
+    "suffixPrompt": "very aesthetic, masterpiece, no text",
+    "negativePrompt": "lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, split screen, comic, manga, panels, 4koma, 2koma, inset, border, frame, speech bubble, thought bubble, dialogue, text, english text, chinese text, japanese text, korean text, watermark, signature, username, logo, character sheet, reference sheet, turnaround, chibi, loli, shota, child, childish, bad anatomy, bad proportions, bad hands, bad feet, extra digits, missing fingers, fused fingers, extra limbs, missing limbs, deformed, disfigured, mutated hands, wrong toes, bad perspective, blurry, upscaled, censored, mosaic censoring, bar censor, light rays censor",
+    "params": {
+      "steps": 28,
+      "scale": 6.0,
+      "cfgRescale": 0.3,
+      "sampler": "k_euler_ancestral",
+      "scheduler": "karras",
+      "variety": false
+    }
+  },
+  {
+    "id": "ba05-chihel-v5",
+    "name": "本子名家 A05 · Chihel 韩系高光沙漏肉感 (V5)",
+    "category": "doujin_masters",
+    "badge": "V5原生高光 · V5",
+    "engine": "v5",
+    "model": "nai-diffusion-5-full",
+    "pairedFallbackId": "ba05-chihel-v45",
+    "description": "Chihel / 치헬 (第二梯队 · V5 原生收录 / 社区复合串)：韩系高光柔滑沙漏肉感、紧身衣臀腿张力与潮红微表情",
+    "prefixPrompt": "1.4::artist:chihel::, 0.9::artist:sos_adult::, 0.75::artist:xipa::, 0.7::artist:yunsang::, 0.65::artist:terasu_mc::, -3::artist collaboration::, year 2025, newest, high complexity, sleek Korean glossy skin rendering, skindentation, crisp specular highlights, rich anatomical volume, masterpiece, best quality, very aesthetic, absurdres",
+    "suffixPrompt": "very aesthetic, masterpiece, no text",
+    "negativePrompt": "lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, normal quality, jpeg artifacts, compression artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, screentones, monochrome, greyscale, multiple views, split screen, comic, manga, panels, 4koma, 2koma, inset, border, frame, zoom layer, picture-in-picture, cutout, horizontal split, two panels, speech bubble, thought bubble, dialogue, text, watermark, signature, username, logo, character sheet, reference sheet, turnaround, variant set, chibi, toon, loli, shota, child, childish, bad anatomy, distorted anatomy, bad proportions, bad hands, bad feet, mutated hands, extra fingers, missing fingers, fused fingers, extra limbs, missing limbs, wrong toes, deformed, disfigured, blurry, unfinished, censored, mosaic censoring, bar censor",
+    "params": {
+      "steps": 28,
+      "scale": 5.8,
+      "cfgRescale": 0.2,
+      "sampler": "k_euler_ancestral",
+      "scheduler": "karras",
+      "variety": false
+    }
+  },
+  {
+    "id": "ba06-dawalixi-v45",
+    "name": "本子名家 A06 · 达瓦里希 Dawalixi 冷艳战败暗调 (V4.5)",
+    "category": "doujin_masters",
+    "badge": "社区复合串 · V4.5",
+    "engine": "v45",
+    "model": "nai-diffusion-4-5-full",
+    "pairedFallbackId": "ba06-dawalixi-v45",
+    "description": "Dawalixi / 达瓦里希 (第二梯队 · V5 原生收录 / 17 条社区现成串)：冷艳女剑士/御姐锐利线稿、丝袜紧身衣光泽与战败屈辱暗调打光",
+    "prefixPrompt": "1.2::artist:dawalixi::, 1.0::artist:ushikani_kassen::, 0.95::artist:ratatatat74 ::, 0.8::artist:liduke::, 0.7::artist:ebora::, 0.65::artist:ie_(raarami)::, -3::artist collaboration, monochrome::, year 2025, crisp clean linework, rich semi-painterly erotic shading, dramatic chiaroscuro, glossy skin sheen, masterpiece, best quality, very aesthetic, absurdres",
+    "suffixPrompt": "very aesthetic, masterpiece, no text",
+    "negativePrompt": "lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, split screen, comic, manga, panels, 4koma, 2koma, inset, border, frame, speech bubble, thought bubble, dialogue, text, english text, chinese text, japanese text, korean text, watermark, signature, username, logo, character sheet, reference sheet, turnaround, chibi, loli, shota, child, childish, bad anatomy, bad proportions, bad hands, bad feet, extra digits, missing fingers, fused fingers, extra limbs, missing limbs, deformed, disfigured, mutated hands, wrong toes, bad perspective, blurry, upscaled, censored, mosaic censoring, bar censor, light rays censor",
+    "params": {
+      "steps": 28,
+      "scale": 6.0,
+      "cfgRescale": 0.28,
+      "sampler": "k_euler_ancestral",
+      "scheduler": "karras",
+      "variety": false
+    }
+  },
+  {
+    "id": "ba06-dawalixi-v5",
+    "name": "本子名家 A06 · 达瓦里希 Dawalixi 冷艳战败暗调 (V5)",
+    "category": "doujin_masters",
+    "badge": "V5原生收录 · V5",
+    "engine": "v5",
+    "model": "nai-diffusion-5-full",
+    "pairedFallbackId": "ba06-dawalixi-v45",
+    "description": "Dawalixi / 达瓦里希 (第二梯队 · V5 原生收录 / 17 条社区现成串)：冷艳女剑士/御姐锐利线稿、丝袜紧身衣光泽与战败屈辱暗调打光",
+    "prefixPrompt": "1.45::artist:dawalixi::, 0.9::artist:ushikani_kassen::, 0.85::artist:wanke::, 0.75::artist:binggong_asylum::, 0.65::artist:ebora::, -3::artist collaboration, monochrome::, year 2025, newest, high complexity, refined sharp lineart, rich volumetric shading, dramatic rim lighting, glossy skin highlights, masterpiece, best quality, very aesthetic, absurdres",
+    "suffixPrompt": "very aesthetic, masterpiece, no text",
+    "negativePrompt": "lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, normal quality, jpeg artifacts, compression artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, screentones, monochrome, greyscale, multiple views, split screen, comic, manga, panels, 4koma, 2koma, inset, border, frame, zoom layer, picture-in-picture, cutout, horizontal split, two panels, speech bubble, thought bubble, dialogue, text, watermark, signature, username, logo, character sheet, reference sheet, turnaround, variant set, chibi, toon, loli, shota, child, childish, bad anatomy, distorted anatomy, bad proportions, bad hands, bad feet, mutated hands, extra fingers, missing fingers, fused fingers, extra limbs, missing limbs, wrong toes, deformed, disfigured, blurry, unfinished, censored, mosaic censoring, bar censor",
+    "params": {
+      "steps": 28,
+      "scale": 5.8,
+      "cfgRescale": 0.2,
+      "sampler": "k_euler_ancestral",
+      "scheduler": "karras",
+      "variety": false
+    }
+  },
+  {
+    "id": "ba07-saiakudevil-v45",
+    "name": "本子名家 A07 · さいあくデビル 浓艳痴女赛璐璐 (V4.5)",
+    "category": "doujin_masters",
+    "badge": "浓艳痴女混串 · V4.5",
+    "engine": "v45",
+    "model": "nai-diffusion-4-5-full",
+    "pairedFallbackId": "ba07-saiakudevil-v45",
+    "description": "Saiaku Devil / さいあくデビル (第三梯队 · 浓艳痴女赛璐璐等效混串)：浓烈绯红暗紫情欲打光、鲜明粗线赛璐璐高光与嚣张痴女神态渲染",
+    "prefixPrompt": "1.15::artist:saiaku_devil::, 1.15::artist:asanagi::, 0.95::artist:channel_(caststation)::, 0.85::artist:ie_(raarami)::, 0.75::artist:oda_non::, -2.5::monochrome, greyscale::, -3::artist collaboration::, year 2025, full color, bold expressive lineart, saturated vibrant erotic lighting, rich cel-shaded gloss, masterpiece, best quality, very aesthetic, absurdres",
+    "suffixPrompt": "very aesthetic, masterpiece, no text",
+    "negativePrompt": "lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, split screen, comic, manga, panels, 4koma, 2koma, inset, border, frame, speech bubble, thought bubble, dialogue, text, english text, chinese text, japanese text, korean text, watermark, signature, username, logo, character sheet, reference sheet, turnaround, chibi, loli, shota, child, childish, bad anatomy, bad proportions, bad hands, bad feet, extra digits, missing fingers, fused fingers, extra limbs, missing limbs, deformed, disfigured, mutated hands, wrong toes, bad perspective, blurry, upscaled, censored, mosaic censoring, bar censor, light rays censor",
+    "params": {
+      "steps": 28,
+      "scale": 6.2,
+      "cfgRescale": 0.3,
+      "sampler": "k_euler_ancestral",
+      "scheduler": "karras",
+      "variety": false
+    }
+  },
+  {
+    "id": "ba07-saiakudevil-v5",
+    "name": "本子名家 A07 · さいあくデビル 浓艳痴女赛璐璐 (V5)",
+    "category": "doujin_masters",
+    "badge": "浓艳痴女混串 · V5",
+    "engine": "v5",
+    "model": "nai-diffusion-5-full",
+    "pairedFallbackId": "ba07-saiakudevil-v45",
+    "description": "Saiaku Devil / さいあくデビル (第三梯队 · 浓艳痴女赛璐璐等效混串)：浓烈绯红暗紫情欲打光、鲜明粗线赛璐璐高光与嚣张痴女神态渲染",
+    "prefixPrompt": "1.35::artist:saiaku_devil::, 1.0::artist:asanagi::, 0.85::artist:channel_(caststation)::, 0.8::artist:ie_(raarami)::, -2.5::monochrome, greyscale::, -3::artist collaboration::, year 2025, newest, full color, high complexity, bold graphic lineart, vibrant erotic rim lighting, glossy cel-and-gradient shading, masterpiece, best quality, very aesthetic, absurdres",
+    "suffixPrompt": "very aesthetic, masterpiece, no text",
+    "negativePrompt": "lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, normal quality, jpeg artifacts, compression artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, screentones, monochrome, greyscale, multiple views, split screen, comic, manga, panels, 4koma, 2koma, inset, border, frame, zoom layer, picture-in-picture, cutout, horizontal split, two panels, speech bubble, thought bubble, dialogue, text, watermark, signature, username, logo, character sheet, reference sheet, turnaround, variant set, chibi, toon, loli, shota, child, childish, bad anatomy, distorted anatomy, bad proportions, bad hands, bad feet, mutated hands, extra fingers, missing fingers, fused fingers, extra limbs, missing limbs, wrong toes, deformed, disfigured, blurry, unfinished, censored, mosaic censoring, bar censor",
+    "params": {
+      "steps": 28,
+      "scale": 5.8,
+      "cfgRescale": 0.2,
+      "sampler": "k_euler_ancestral",
+      "scheduler": "karras",
+      "variety": false
+    }
+  },
+  {
+    "id": "ba08-potions-v45",
+    "name": "本子名家 A08 · Potions 油润影棚高光复刻 (V4.5)",
+    "category": "doujin_masters",
+    "badge": "影棚油光复刻 · V4.5",
+    "engine": "v45",
+    "model": "nai-diffusion-4-5-full",
+    "pairedFallbackId": "ba08-potions-v45",
+    "description": "Potions (等效油光半写实复刻) (第三梯队 · 欧美×二次元油亮高光等效复刻)：摄影棚强轮廓冷暖光、次表面散射油润瓷肌与高对比写实材质折光",
+    "prefixPrompt": "1.25::artist:ratatatat74 ::, 1.2::artist:bm94199 ::, 1.1::artist:sos_adult::, 0.85::artist:henken::, 0.8::artist:terasu_mc::, -3::artist collaboration::, year 2025, hyperdetailed smooth glossy skin texture, strong studio rim lighting, rich subsurface scattering, skindentation, deep shadows and bright specular sheen, masterpiece, best quality, very aesthetic, absurdres",
+    "suffixPrompt": "very aesthetic, masterpiece, no text",
+    "negativePrompt": "lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, split screen, comic, manga, panels, 4koma, 2koma, inset, border, frame, speech bubble, thought bubble, dialogue, text, english text, chinese text, japanese text, korean text, watermark, signature, username, logo, character sheet, reference sheet, turnaround, chibi, loli, shota, child, childish, bad anatomy, bad proportions, bad hands, bad feet, extra digits, missing fingers, fused fingers, extra limbs, missing limbs, deformed, disfigured, mutated hands, wrong toes, bad perspective, blurry, upscaled, censored, mosaic censoring, bar censor, light rays censor",
+    "params": {
+      "steps": 28,
+      "scale": 6.2,
+      "cfgRescale": 0.32,
+      "sampler": "k_dpmpp_2m_sde",
+      "scheduler": "karras",
+      "variety": false
+    }
+  },
+  {
+    "id": "ba08-potions-v5",
+    "name": "本子名家 A08 · Potions 油润影棚高光复刻 (V5)",
+    "category": "doujin_masters",
+    "badge": "影棚油光复刻 · V5",
+    "engine": "v5",
+    "model": "nai-diffusion-5-full",
+    "pairedFallbackId": "ba08-potions-v45",
+    "description": "Potions (等效油光半写实复刻) (第三梯队 · 欧美×二次元油亮高光等效复刻)：摄影棚强轮廓冷暖光、次表面散射油润瓷肌与高对比写实材质折光",
+    "prefixPrompt": "1.2::artist:logan_cure::, 1.15::artist:sos_adult::, 0.95::artist:ratatatat74 ::, 0.85::artist:akita_hika::, 0.75::artist:shexyo::, -4::artist collaboration::, year 2025, newest, high complexity, luminous oily skin sheen, hyperdetailed smooth skin shading, skindentation, dramatic studio rim lighting, crisp material reflections, masterpiece, best quality, very aesthetic, absurdres",
+    "suffixPrompt": "very aesthetic, masterpiece, no text",
+    "negativePrompt": "lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, normal quality, jpeg artifacts, compression artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, screentones, monochrome, greyscale, multiple views, split screen, comic, manga, panels, 4koma, 2koma, inset, border, frame, zoom layer, picture-in-picture, cutout, horizontal split, two panels, speech bubble, thought bubble, dialogue, text, watermark, signature, username, logo, character sheet, reference sheet, turnaround, variant set, chibi, toon, loli, shota, child, childish, bad anatomy, distorted anatomy, bad proportions, bad hands, bad feet, mutated hands, extra fingers, missing fingers, fused fingers, extra limbs, missing limbs, wrong toes, deformed, disfigured, blurry, unfinished, censored, mosaic censoring, bar censor",
+    "params": {
+      "steps": 28,
+      "scale": 5.8,
+      "cfgRescale": 0.22,
+      "sampler": "k_dpmpp_2m_sde",
       "scheduler": "karras",
       "variety": false
     }
