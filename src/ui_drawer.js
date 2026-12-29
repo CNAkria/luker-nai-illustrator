@@ -684,6 +684,12 @@ function renderControlTab(settings) {
         '默认关闭；开启后可在单张图右下角微调四槽分区提示词重画',
         settings.showCardPromptEdit
       )}
+      ${switchRow(
+        'showFloorAppendBar',
+        '楼尾显示「追加分镜」横条',
+        '默认关闭；开启后在已生图楼层底部显示追加 1 张按钮',
+        settings.showFloorAppendBar === true
+      )}
     </div>
 
     <div class="lni-card">

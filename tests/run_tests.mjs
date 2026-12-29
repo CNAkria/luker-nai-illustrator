@@ -103,6 +103,7 @@ import {
   cancelFloorGeneration,
   generateForFloor,
   getFloorSwipeRecord,
+  hasActiveGeneration,
   initFloorRenderer,
   mountFloorIllustrations,
   redrawSingleShot,
@@ -461,27 +462,30 @@ async function runAllTests() {
   const sseOut = parseSsePayload(mockSse);
   assert.deepEqual(JSON.parse(sseOut), { shots: [{ shotIndex: 1, scenePrompt: '1girl' }] });
 
-  console.log('[8/25] v1.7.0 manifest branding, settings defaults & hydrateSettings boundary fallback...');
+  console.log('[8/26] v1.7.1 manifest branding, settings defaults & hydrateSettings boundary fallback...');
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'manifest.json'), 'utf8'));
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   assert.equal(manifest.display_name, '🎨 CN的文生图插件');
-  assert.equal(manifest.version, '1.7.0');
-  assert.equal(pkg.version, '1.7.0');
+  assert.equal(manifest.version, '1.7.1');
+  assert.equal(pkg.version, '1.7.1');
 
   assert.equal(DEFAULT_SETTINGS.cardGlassStyle, 'frost_a');
   assert.equal(DEFAULT_SETTINGS.showCardEngineToggle, false);
   assert.equal(DEFAULT_SETTINGS.showCardPromptEdit, false);
+  assert.equal(DEFAULT_SETTINGS.showFloorAppendBar, false);
   assert.equal(DEFAULT_SETTINGS.progressBarMode, 'floor_bottom');
 
   const validHydrated = hydrateSettings({
     cardGlassStyle: 'frost_c',
     showCardEngineToggle: true,
     showCardPromptEdit: true,
+    showFloorAppendBar: true,
     progressBarMode: 'top_popup',
   });
   assert.equal(validHydrated.cardGlassStyle, 'frost_c');
   assert.equal(validHydrated.showCardEngineToggle, true);
   assert.equal(validHydrated.showCardPromptEdit, true);
+  assert.equal(validHydrated.showFloorAppendBar, true);
   assert.equal(validHydrated.progressBarMode, 'top_popup');
 
   const validHydratedB = hydrateSettings({
@@ -1267,13 +1271,8 @@ async function runAllTests() {
     stylesTabBtn.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
     assert.equal(bodyEl.scrollTop, 0, 'scrollTop must reset when switching top tabs');
 
-    // Floor button: no data-shot-count attribute, keeps has-shots, long press calls onOpenGallery
-    let openedGalleryTarget = null;
-    initFloorRenderer({
-      onOpenGallery: (opts) => {
-        openedGalleryTarget = opts;
-      },
-    });
+    // Floor button: no data-shot-count attribute, keeps has-shots, v1.7.1 tooltip reflects long-press +4 append
+    initFloorRenderer({});
     const mesEl = new MockElement('div');
     mesEl.className = 'mes';
     mesEl.setAttribute('mesid', '1');
@@ -1285,12 +1284,7 @@ async function runAllTests() {
     assert.ok(floorBtn, 'Floor button must mount');
     assert.equal(floorBtn.classList.contains('has-shots'), true);
     assert.equal(floorBtn.hasAttribute('data-shot-count'), false, 'Floor button must NOT have data-shot-count');
-    assert.equal(floorBtn.title, '短按重绘整层楼插图（长按打开生图图库）');
-
-    // Trigger 520ms long press -> opens gallery targeted to floor 1
-    floorBtn.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 10, clientY: 10 });
-    await new Promise((r) => setTimeout(r, 560));
-    assert.deepEqual(openedGalleryTarget, { targetMesId: 1 });
+    assert.equal(floorBtn.title, '短按重绘整层楼（长按在本楼追加 4 张新图）');
 
     // Gallery chat collector merges active + history + disk orphans without dupes
     const chatGroups = collectChatGalleryGroups(
@@ -2700,7 +2694,11 @@ async function runAllTests() {
     mountFloorIllustrations(1);
     assert.equal(floor1Text.querySelectorAll('.lni-para-carousel').length, 1, 'Two shots on same paragraph must wrap in .lni-para-carousel');
     assert.equal(floor1Text.querySelector('.lni-para-carousel').querySelectorAll('.lni-shot-card').length, 2);
-    assert.ok(floor1Text.querySelector('.lni-append-shot-btn'), 'Mounted floor must show append shot button');
+    assert.equal(floor1Text.querySelector('.lni-append-shot-btn'), null, 'Default showFloorAppendBar=false must hide append bar');
+    saveSettings({ ...getSettings(), showFloorAppendBar: true });
+    mountFloorIllustrations(1);
+    assert.ok(floor1Text.querySelector('.lni-append-shot-btn'), 'Opt-in showFloorAppendBar=true must render append shot button');
+    saveSettings({ ...getSettings(), showFloorAppendBar: false });
     chatContainer.remove();
 
     console.log('[21/25] v1.7.0 Style pinning, recent usage 3-tier dynamic sort & R18 auto style routing...');
@@ -3056,6 +3054,224 @@ async function runAllTests() {
     assert.equal(v17Css.includes('contain-intrinsic-size: auto 300px;'), true);
     assert.equal(v17Css.includes('.lni-para-carousel'), true);
 
+    console.log('[26/26] v1.7.1 1-row footer CSS contract, showFloorAppendBar toggle & unlimited +4 long-press append...');
+    // 1) .lni-shot-footer single-row horizontal CSS contract & :has(> :nth-child(5)) adaptive compact guard
+    const shotFooterRule = v17Css.match(/(?:^|\n)\.lni-shot-footer\s*\{([\s\S]*?)\}/);
+    assert.ok(shotFooterRule, 'Must define .lni-shot-footer rule');
+    assert.equal(shotFooterRule[1].includes('flex-direction: row;'), true, '.lni-shot-footer must use 1-row flex-direction: row');
+    assert.equal(shotFooterRule[1].includes('flex-wrap: nowrap;'), true);
+    const leftStackRule = v17Css.match(/(?:^|\n)\.lni-left-stack\s*\{([\s\S]*?)\}/);
+    assert.ok(leftStackRule && leftStackRule[1].includes('flex: 1 1 0;'), '.lni-left-stack must flex: 1 1 0');
+    assert.equal(leftStackRule[1].includes('width: 100%;'), false, '.lni-left-stack must NOT force width: 100%');
+    const shotActionsRule = v17Css.match(/(?:^|\n)\.lni-shot-actions\s*\{([\s\S]*?)\}/);
+    assert.ok(shotActionsRule && shotActionsRule[1].includes('flex: 0 0 auto;'), '.lni-shot-actions must be flex: 0 0 auto');
+    const dualPagerRule = v17Css.match(/(?:^|\n)\.lni-dual-slot-pager\s*\{([\s\S]*?)\}/);
+    assert.ok(dualPagerRule && dualPagerRule[1].includes('width: 62px;'), '.lni-dual-slot-pager default width must be 62px');
+    const shotActBtnRule = v17Css.match(/(?:^|\n)\.lni-shot-action-btn\s*\{([\s\S]*?)\}/);
+    assert.ok(shotActBtnRule && shotActBtnRule[1].includes('width: 30px;'), '.lni-shot-action-btn default width must be 30px');
+    assert.equal(v17Css.includes('.lni-shot-actions:has(> :nth-child(5))'), true, 'Must include 5+ child compact adaptive rule');
+    assert.equal(v17Css.includes('width: 56px;'), true);
+    assert.equal(v17Css.includes('width: 26px;'), true);
+
+    // 2) showFloorAppendBar default false hides .lni-append-bar in interleaved & bottom layouts; workbench exposes toggle
+    openWorkbenchDrawer('control');
+    const ctrlHtmlV171 = sheetOverlay.querySelector('.lni-sheet-body').innerHTML;
+    assert.equal(ctrlHtmlV171.includes('data-lni-toggle="showFloorAppendBar"'), true);
+    assert.equal(ctrlHtmlV171.includes('楼尾显示「追加分镜」横条'), true);
+
+    const lpChat = [
+      { is_user: true, mes: '开始章节' },
+      {
+        is_user: false,
+        name: 'Grace',
+        swipe_id: 0,
+        mes: [
+          '第一段清晨窗帘透进微光，她在木桌前整理信件。',
+          '第二段午后茶室蒸汽升腾，指尖轻触瓷杯边缘。',
+          '第三段黄昏雨点敲击窗棂，两人并肩看向庭院。',
+          '第四段夜幕降临烛火摇曳，丝绸衣袖滑落肩头。',
+        ].join('\n\n'),
+      },
+    ];
+    const lpExtSettings = {};
+    globalThis.SillyTavern = {
+      getContext: () => ({
+        chat: lpChat,
+        characterId: 0,
+        characters: [{ name: 'Grace', avatar: 'Grace.png' }],
+        extensionSettings: lpExtSettings,
+        saveSettingsDebounced: () => {},
+        saveChatDebounced: () => {},
+      }),
+    };
+    const lpToasts = [];
+    initFloorRenderer({
+      onToast: (msg, type) => lpToasts.push({ msg, type }),
+    });
+    saveSettings({
+      ...DEFAULT_SETTINGS,
+      llmBaseUrl: 'https://your-llm-endpoint.example/v1',
+      llmApiKey: 'test_key',
+      naiBaseUrl: 'https://api.novelai.net',
+      naiApiKey: 'test_ascii_key_001',
+      enginePolicy: 'v45_only',
+      showFloorAppendBar: false,
+    });
+
+    const lpChatEl = new MockElement('div');
+    lpChatEl.id = 'chat';
+    const lpMesEl = new MockElement('div');
+    lpMesEl.className = 'mes';
+    lpMesEl.setAttribute('mesid', '1');
+    const lpExtraBar = new MockElement('div');
+    lpExtraBar.className = 'extraMesButtons';
+    const lpMesText = new MockElement('div');
+    lpMesText.className = 'mes_text';
+    for (const paraLine of lpChat[1].mes.split('\n\n')) {
+      const pNode = new MockElement('p');
+      pNode.textContent = paraLine;
+      lpMesText.appendChild(pNode);
+    }
+    lpMesEl.appendChild(lpExtraBar);
+    lpMesEl.appendChild(lpMesText);
+    lpChatEl.appendChild(lpMesEl);
+    mockDoc.body.appendChild(lpChatEl);
+
+    syncFloorButton(lpMesEl, 1);
+    const lpBtn = lpExtraBar.querySelector('.lni-floor-btn');
+    assert.ok(lpBtn);
+    assert.equal(lpBtn.title, '短按生成本楼插图（长按直接生成 4 张）');
+
+    // 3) Repeated real 480ms long-presses on .lni-floor-btn: 0 -> 4 -> 8 -> 12 shots without cap + existingShotsSummary
+    const capturedLpDirectorPrompts = [];
+    let lpWaveIdx = 0;
+    let lpUploadIdx = 0;
+    const prevGlobalFetch = globalThis.fetch;
+    let holdSecondWaveResolve = null;
+    let holdBusyOnce = false;
+    globalThis.fetch = async (url, opts) => {
+      const u = String(url);
+      if (u.includes('/chat/completions')) {
+        lpWaveIdx += 1;
+        const body = JSON.parse(opts.body);
+        capturedLpDirectorPrompts.push(body.messages[3].content);
+        if (holdBusyOnce) {
+          holdBusyOnce = false;
+          await new Promise((r) => {
+            holdSecondWaveResolve = r;
+          });
+        }
+        const shots = [1, 2, 3, 4].map((n) => ({
+          shotIndex: n,
+          stageLabel: `第${lpWaveIdx}轮镜${n}`,
+          titleZh: `第${lpWaveIdx}批第${n}张独特画面`,
+          paragraphIndex: n,
+          anchorText: '',
+          orientation: 'portrait',
+          isExplicit: false,
+          cameraAndScene: `1girl, solo, angle_${lpWaveIdx}_${n}`,
+          characters: [{ caption: '1girl, silver hair', neg: '' }],
+          sceneNeg: '',
+        }));
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          text: async () => JSON.stringify({ choices: [{ message: { content: JSON.stringify({ shots }) } }] }),
+        };
+      }
+      if (u.includes('/ai/generate-image')) {
+        return {
+          ok: true,
+          status: 200,
+          arrayBuffer: async () => rawPng.buffer.slice(rawPng.byteOffset, rawPng.byteOffset + rawPng.byteLength),
+        };
+      }
+      if (u.includes('/api/images/upload')) {
+        lpUploadIdx += 1;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ path: `/user/images/Grace/lni_lp_f1_${lpUploadIdx}.png` }),
+        };
+      }
+      return { ok: false, status: 404, text: async () => '' };
+    };
+
+    try {
+      const waitForShotCount = async (expected, timeoutMs = 2000) => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          const rec = getFloorSwipeRecord(1, globalThis.SillyTavern.getContext());
+          if ((rec?.shots?.length || 0) === expected && !hasActiveGeneration()) {
+            return rec;
+          }
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        throw new Error(`Timed out waiting for floor 1 shot count === ${expected}`);
+      };
+
+      // First long-press: 0 -> 4
+      lpBtn.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 12, clientY: 12 });
+      await new Promise((r) => setTimeout(r, 510));
+      lpBtn.dispatchEvent({ type: 'pointerup', button: 0, clientX: 12, clientY: 12 });
+      const rec4 = await waitForShotCount(4);
+      assert.equal(rec4.shots.length, 4, 'First long-press must generate 4 shots (0 -> 4)');
+      assert.equal(lpBtn.title, '短按重绘整层楼（长按在本楼追加 4 张新图）');
+      assert.equal(lpMesText.querySelector('.lni-append-bar'), null, 'showFloorAppendBar=false hides bar after mount');
+
+      // Check bottom layout also respects showFloorAppendBar false vs true
+      saveSettings({ ...getSettings(), layoutMode: 'bottom', showFloorAppendBar: false });
+      mountFloorIllustrations(1);
+      assert.equal(lpMesText.querySelector('.lni-append-bar'), null, 'Bottom layout hides append bar when false');
+      saveSettings({ ...getSettings(), layoutMode: 'bottom', showFloorAppendBar: true });
+      mountFloorIllustrations(1);
+      assert.ok(lpMesText.querySelector('.lni-append-bar'), 'Bottom layout renders append bar when true');
+      saveSettings({ ...getSettings(), layoutMode: 'interleaved', showFloorAppendBar: false });
+
+      // Second long-press (with busy guard check mid-flight): 4 -> 8
+      const idsAfter4 = new Set(rec4.shots.map((s) => s.id));
+      holdBusyOnce = true;
+      lpBtn.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 12, clientY: 12 });
+      await new Promise((r) => setTimeout(r, 510));
+      lpBtn.dispatchEvent({ type: 'pointerup', button: 0, clientX: 12, clientY: 12 });
+      // Trigger another long-press while floor 1 is busy -> must show calm info toast without crashing
+      lpBtn.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 12, clientY: 12 });
+      await new Promise((r) => setTimeout(r, 510));
+      lpBtn.dispatchEvent({ type: 'pointerup', button: 0, clientX: 12, clientY: 12 });
+      assert.equal(
+        lpToasts.some((t) => t.type === 'info' && t.msg === '该楼层正在生图中，请稍候'),
+        true,
+        'Long-press while busy must emit calm info toast'
+      );
+      holdSecondWaveResolve?.();
+      const rec8 = await waitForShotCount(8);
+      assert.equal(rec8.shots.length, 8, 'Second long-press must accumulate 4 -> 8 shots');
+      for (const oldId of idsAfter4) {
+        assert.equal(rec8.shots.some((s) => s.id === oldId), true, 'Must preserve every existing shot on +4 append');
+      }
+      assert.equal(capturedLpDirectorPrompts[1].includes('本楼已有插图画面：'), true, 'Second +4 must pass existingShotsSummary');
+      assert.equal(capturedLpDirectorPrompts[1].includes('第1批第1张独特画面'), true);
+      assert.equal(capturedLpDirectorPrompts[1].includes('务必规划满 4 张与已有插图不重复的全新画面瞬间'), true);
+
+      // Third long-press: 8 -> 12 (verifying zero cap past 8)
+      const idsAfter8 = new Set(rec8.shots.map((s) => s.id));
+      lpBtn.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 12, clientY: 12 });
+      await new Promise((r) => setTimeout(r, 510));
+      lpBtn.dispatchEvent({ type: 'pointerup', button: 0, clientX: 12, clientY: 12 });
+      const rec12 = await waitForShotCount(12);
+      assert.equal(rec12.shots.length, 12, 'Third long-press must accumulate 8 -> 12 shots without cap');
+      assert.equal(new Set(rec12.shots.map((s) => s.id)).size, 12, 'All 12 shot IDs must be unique');
+      for (const oldId of idsAfter8) {
+        assert.equal(rec12.shots.some((s) => s.id === oldId), true, 'Must preserve all 8 previous shots');
+      }
+      assert.equal(capturedLpDirectorPrompts[2].includes('第2批第4张独特画面'), true);
+    } finally {
+      if (prevGlobalFetch === undefined) delete globalThis.fetch;
+      else globalThis.fetch = prevGlobalFetch;
+      lpChatEl.remove();
+    }
+
     resetV45CleanVaultCacheForTest();
     resetGalleryStateForTest();
     resetAgyTrialsVaultCacheForTest();
@@ -3071,7 +3287,7 @@ async function runAllTests() {
     else globalThis.__LUKER_TOP_STATUS_BAR__ = prevBus;
   }
 
-  console.log('\n[ALL 25 TEST SUITES PASSED] Zero errors.');
+  console.log('\n[ALL 26 TEST SUITES PASSED] Zero errors.');
 }
 
 runAllTests().catch((err) => {

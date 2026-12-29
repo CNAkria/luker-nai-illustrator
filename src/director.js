@@ -611,6 +611,7 @@ export function buildDirectorMessages({
   promptAssemblyMode = 'classic',
   purifyStylePollutants = false,
   excludeParagraphIndices = [],
+  existingShotsSummary = [],
   paragraphRange = null,
 }) {
   const rollHash = generateRollHash();
@@ -660,9 +661,22 @@ export function buildDirectorMessages({
   const excludeList = Array.isArray(excludeParagraphIndices)
     ? excludeParagraphIndices.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 1)
     : [];
+  const summaryList = Array.isArray(existingShotsSummary)
+    ? existingShotsSummary
+        .map((s) => String(s || '').trim())
+        .filter(Boolean)
+        .slice(-12)
+    : [];
+  const excludeParts = [];
+  if (excludeList.length > 0) {
+    excludeParts.push(`已配图段落：${excludeList.map((n) => `[P${n}]`).join('、')}`);
+  }
+  if (summaryList.length > 0) {
+    excludeParts.push(`本楼已有插图画面：${summaryList.join('；')}`);
+  }
   const excludeNote =
-    excludeList.length > 0
-      ? `请优先避开已配图段落 ${excludeList.map((n) => `[P${n}]`).join('、')}，从尚未配图的段落中挑选全新的画面瞬间。`
+    excludeParts.length > 0
+      ? `${excludeParts.join('；')}。请优先从尚未配图的段落挑选；若各段落均已配过图或剩余未配图段落不足 ${shotCount} 段，请从正文不同动作细节、局部特写或新机位角度切入，务必规划满 ${shotCount} 张与已有插图不重复的全新画面瞬间。`
       : '';
 
   const stageInstructionBase =
@@ -944,6 +958,7 @@ export async function planFloorShots({
   ctx = getContextSafe(),
   recentMessages = [],
   excludeParagraphIndices = [],
+  existingShotsSummary = [],
   signal = null,
   fetchImpl = globalThis.fetch,
 }) {
@@ -1047,6 +1062,7 @@ export async function planFloorShots({
       promptAssemblyMode,
       purifyStylePollutants: enhanceEnabled,
       excludeParagraphIndices: waveExcludes,
+      existingShotsSummary,
       paragraphRange: [minP, maxP],
     };
 

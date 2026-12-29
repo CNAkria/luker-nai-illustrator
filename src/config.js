@@ -122,6 +122,7 @@ export const DEFAULT_SETTINGS = {
   cardGlassStyle: 'frost_a',
   showCardEngineToggle: false,
   showCardPromptEdit: false,
+  showFloorAppendBar: false,
   progressBarMode: 'floor_bottom',
   rescueInlineImages: true,
   replaceTopBarFormattingIcon: true,
@@ -208,6 +209,7 @@ export function hydrateSettings(raw) {
     : 'frost_a';
   merged.showCardEngineToggle = Boolean(merged.showCardEngineToggle);
   merged.showCardPromptEdit = Boolean(merged.showCardPromptEdit);
+  merged.showFloorAppendBar = Boolean(merged.showFloorAppendBar);
   merged.progressBarMode = ['floor_bottom', 'top_popup', 'none'].includes(merged.progressBarMode)
     ? merged.progressBarMode
     : 'floor_bottom';

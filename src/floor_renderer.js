@@ -34,6 +34,7 @@ let callbacks = {
 };
 let chatObserver = null;
 let observerTimer = null;
+let appendSeqCounter = 0;
 
 function notifyBusyState() {
   callbacks.onBusyChange?.(busyFloors.size > 0 || busyShots.size > 0);
@@ -228,8 +229,10 @@ function updateFloorButtonVisual(mesEl, mesId) {
 
   if (isBusy) {
     btn.title = '正在分镜并生成本楼插图';
+  } else if (count > 0) {
+    btn.title = '短按重绘整层楼（长按在本楼追加 4 张新图）';
   } else {
-    btn.title = '短按重绘整层楼插图（长按打开生图图库）';
+    btn.title = '短按生成本楼插图（长按直接生成 4 张）';
   }
 }
 
@@ -275,8 +278,19 @@ export function syncFloorButton(mesEl, mesId) {
         longPressed = true;
         pressTimer = null;
         const targetId = Number(btn.getAttribute('data-lni-mesid'));
-        callbacks.onOpenGallery?.({ targetMesId: targetId });
-      }, 520);
+        try {
+          globalThis.navigator?.vibrate?.(14);
+        } catch {
+          // Ignore vibration failure on unsupported hosts.
+        }
+        if (busyFloors.has(targetId)) {
+          callbacks.onToast?.('该楼层正在生图中，请稍候', 'info');
+          return;
+        }
+        appendShotsForFloor(targetId, 4).catch((err) => {
+          callbacks.onToast?.(err?.message || '追加生图失败', 'error');
+        });
+      }, 480);
     });
 
     btn.addEventListener('pointermove', (e) => {
@@ -498,13 +512,13 @@ function createShotCardElement(mesId, shot, settings) {
     return b;
   };
 
-  const redrawBtn = makeActionBtn('fa-solid fa-rotate', '同词重抽', () => {
-    redrawSingleShot(mesId, shot.id, { toggleEngine: false }).catch((err) => {
-      callbacks.onToast?.(err?.message || '重抽失败', 'error');
-    });
-  });
-  redrawBtn.classList.add('is-first-action');
-  actionsRight.appendChild(redrawBtn);
+  actionsRight.appendChild(
+    makeActionBtn('fa-solid fa-rotate', '同词重抽', () => {
+      redrawSingleShot(mesId, shot.id, { toggleEngine: false }).catch((err) => {
+        callbacks.onToast?.(err?.message || '重抽失败', 'error');
+      });
+    })
+  );
 
   const swapBtn = makeActionBtn('fa-solid fa-swatchbook', '换画风重画', () => {
     const existingMenu = figure.querySelector('.lni-style-swap-menu');
@@ -745,7 +759,9 @@ export function mountFloorIllustrations(mesId) {
     for (const shot of readyShots) {
       gallery.appendChild(createShotCardElement(mesId, shot, settings));
     }
-    gallery.appendChild(createAppendShotBar(mesId));
+    if (settings.showFloorAppendBar === true) {
+      gallery.appendChild(createAppendShotBar(mesId));
+    }
     if (bottomInsertBefore) {
       mesTextEl.insertBefore(gallery, bottomInsertBefore);
     } else {
@@ -763,7 +779,9 @@ export function mountFloorIllustrations(mesId) {
     for (const shot of readyShots) {
       fallbackGallery.appendChild(createShotCardElement(mesId, shot, settings));
     }
-    fallbackGallery.appendChild(createAppendShotBar(mesId));
+    if (settings.showFloorAppendBar === true) {
+      fallbackGallery.appendChild(createAppendShotBar(mesId));
+    }
     if (bottomInsertBefore) {
       mesTextEl.insertBefore(fallbackGallery, bottomInsertBefore);
     } else {
@@ -810,7 +828,7 @@ export function mountFloorIllustrations(mesId) {
     }
   }
 
-  if (lastMountedNode) {
+  if (lastMountedNode && settings.showFloorAppendBar === true) {
     lastMountedNode.insertAdjacentElement('afterend', createAppendShotBar(mesId));
   }
   if (activeProgressByFloor.has(Number(mesId))) refreshActiveProgressBars();
@@ -1076,6 +1094,15 @@ export async function appendShotsForFloor(
         .filter((n) => Number.isInteger(n) && n >= 1)
     )
   );
+  const existingShotsSummary = existingShots
+    .slice(-12)
+    .map((s) => {
+      const pIdx = Number.isInteger(Number(s?.paragraphIndex)) && Number(s?.paragraphIndex) >= 1 ? Number(s.paragraphIndex) : 1;
+      const stage = String(s?.stageLabel || '').trim();
+      const title = String(s?.titleZh || '').trim();
+      return `[P${pIdx}] ${stage} ${title}`.replace(/\s+/g, ' ').trim();
+    })
+    .filter(Boolean);
 
   const controller = typeof AbortController === 'function' ? new AbortController() : null;
   if (controller) {
@@ -1104,6 +1131,7 @@ export async function appendShotsForFloor(
       mesId: idx,
       shotCount: countToAdd,
       excludeParagraphIndices,
+      existingShotsSummary,
       settings,
       ctx,
       recentMessages,
@@ -1113,6 +1141,8 @@ export async function appendShotsForFloor(
 
     nextRecord.directorPreset = plan.directorPreset;
     const stamp = Date.now().toString(36);
+    appendSeqCounter += 1;
+    const batchSeq = appendSeqCounter;
 
     for (let i = 0; i < plan.shots.length; i += 1) {
       if (controller?.signal?.aborted) break;
@@ -1152,7 +1182,7 @@ export async function appendShotsForFloor(
 
       const appendedShot = {
         ...planned,
-        id: `shot_add_${stamp}_${i}_${workingShots.length + 1}`,
+        id: `shot_add_${stamp}_${batchSeq}_${i}_${workingShots.length + 1}`,
         width: generated.width,
         height: generated.height,
         engine: generated.engine,
