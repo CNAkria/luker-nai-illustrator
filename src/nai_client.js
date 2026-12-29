@@ -1,5 +1,6 @@
 import {
   ZERO_ANLAS_RESOLUTIONS,
+  computeChatScopeTag,
   findStyleById,
   getContextSafe,
   getCurrentCharacterName,
@@ -743,7 +744,10 @@ export async function generateIllustrationWithNai({
     }
 
     const pngBytes = await extractFirstPngFromZipOrRaw(rawBuffer);
-    const uniqueName = `lni_f${mesId}_s${swipeId}_${shotIndex}_${Date.now()}.png`;
+    const chatTag = computeChatScopeTag(ctx);
+    const uniqueName = chatTag
+      ? `lni_${chatTag}_f${mesId}_s${swipeId}_${shotIndex}_${Date.now()}.png`
+      : `lni_f${mesId}_s${swipeId}_${shotIndex}_${Date.now()}.png`;
     const uploaded = await uploadPngToTavern(pngBytes, uniqueName, ctx, fetchImpl, signal);
 
     if (uploaded.imageUrl) {

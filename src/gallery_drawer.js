@@ -1,10 +1,13 @@
 import {
   EXTRA_KEY,
+  computeChatScopeTag,
   findStyleById,
   getContextSafe,
   getCurrentCharacterName,
+  getCurrentChatId,
   getSettings,
   isGalleryFavorited,
+  parseLniImageFilename,
   recordStyleUsage,
   sanitizeFolderName,
   toggleGalleryFavorite,
@@ -60,6 +63,8 @@ let promptOverlayEl = null;
 let activeSource = 'chat'; // 'chat' | 'agy'
 let renderedStickyMode = '';
 let chatFloorFilter = 'all'; // 'all' | number
+let chatScopeMode = 'current'; // 'current' (only this chat) | 'char_disk' (all images in character folder)
+let lastOpenedChatScopeKey = '';
 let activeTargetMesId = null;
 
 let agyGroupFilter = 'all';
@@ -112,6 +117,7 @@ export function initGalleryDrawer(opts = {}) {
 export function getGalleryStateForTest() {
   return {
     activeSource,
+    chatScopeMode,
     agyGroupFilter,
     agyEngineFilter,
     agyModelFilter,
@@ -145,6 +151,8 @@ export function resetGalleryStateForTest() {
   activeSource = 'chat';
   renderedStickyMode = '';
   chatFloorFilter = 'all';
+  chatScopeMode = 'current';
+  lastOpenedChatScopeKey = '';
   activeTargetMesId = null;
   agyGroupFilter = 'all';
   agyEngineFilter = 'all';
@@ -354,9 +362,16 @@ async function listServerImages(folder, ctx = getContextSafe(), fetchImpl = glob
   }
 }
 
-export function collectChatGalleryGroups(ctx = getContextSafe(), settings = getSettings(), diskFiles = []) {
+export function collectChatGalleryGroups(
+  ctx = getContextSafe(),
+  settings = getSettings(),
+  diskFiles = [],
+  { scope = chatScopeMode } = {}
+) {
   const floorMap = new Map();
   const folder = sanitizeFolderName(getCurrentCharacterName(ctx));
+  const curChatTag = computeChatScopeTag(ctx);
+  const effectiveScope = scope === 'char_disk' ? 'char_disk' : 'current';
 
   const ensureFloor = (mesId) => {
     if (!floorMap.has(mesId)) {
@@ -371,6 +386,7 @@ export function collectChatGalleryGroups(ctx = getContextSafe(), settings = getS
   };
 
   const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
+  const currentChatNames = new Set();
   for (let mesId = chat.length - 1; mesId >= 0; mesId -= 1) {
     const msg = chat[mesId];
     if (!msg || msg.is_user || msg.is_system) continue;
@@ -397,6 +413,7 @@ export function collectChatGalleryGroups(ctx = getContextSafe(), settings = getS
       }) => {
         if (!imageUrl) return;
         const baseName = extractBasename(imageUrl);
+        if (baseName) currentChatNames.add(baseName);
         if (group.seenUrls.has(imageUrl) || (baseName && group.seenNames.has(baseName))) {
           return;
         }
@@ -469,16 +486,33 @@ export function collectChatGalleryGroups(ctx = getContextSafe(), settings = getS
 
   for (const rawFile of Array.isArray(diskFiles) ? diskFiles : []) {
     const baseName = extractBasename(rawFile);
-    const match = baseName.match(/^lni_f(\d+)_s(\d+)_(\d+)_/i);
-    if (!match) continue;
-    const mesId = Number(match[1]);
-    const shotIndex = Number(match[3]) || 1;
+    const parsed = parseLniImageFilename(baseName);
+    if (!parsed) continue;
+    const { mesId, shotIndex, chatTag } = parsed;
     if (!Number.isInteger(mesId)) continue;
+
+    // Strict chat isolation in default 'current' scope:
+    // - When current chat has a chatTag, ONLY attach disk files explicitly tagged with the SAME chatTag.
+    // - Never leak untagged legacy files or files tagged with another chat into the current chat's floors.
+    // - When ctx has no chatId (e.g. legacy mock without chatId), allow untagged files only.
+    if (effectiveScope === 'current') {
+      if (curChatTag) {
+        if (chatTag !== curChatTag) continue;
+      } else if (chatTag) {
+        continue;
+      }
+    }
+
     const url = rawFile.startsWith('/') ? rawFile : `/user/images/${folder}/${baseName}`;
     const group = ensureFloor(mesId);
     if (group.seenUrls.has(url) || group.seenNames.has(baseName)) continue;
     group.seenUrls.add(url);
     group.seenNames.add(baseName);
+
+    const isOtherChat = Boolean(curChatTag && chatTag && chatTag !== curChatTag);
+    const isLegacyUntagged = Boolean(curChatTag && !chatTag);
+    const diskTagLabel = isOtherChat ? '其他聊天' : isLegacyUntagged ? '历史原图' : '磁盘留存';
+
     group.items.push({
       key: `disk_${mesId}_${baseName}`,
       favKey: `chat:${baseName}`,
@@ -489,13 +523,18 @@ export function collectChatGalleryGroups(ctx = getContextSafe(), settings = getS
       filename: baseName,
       engine: 'v45',
       styleId: '',
-      styleName: '磁盘留存',
-      titleZh: `#${mesId} 楼磁盘留存原图`,
+      styleName: diskTagLabel,
+      titleZh: isOtherChat
+        ? `#${mesId} 楼（其他聊天留存）`
+        : isLegacyUntagged
+          ? `#${mesId} 楼（同角色历史原图）`
+          : `#${mesId} 楼磁盘留存原图`,
       seed: '',
       isCurrent: false,
       historyIndex: null,
       isDiskOrphan: true,
-      versionBadge: `#${shotIndex} · 磁盘留存`,
+      isOtherChatDisk: isOtherChat || isLegacyUntagged,
+      versionBadge: `#${shotIndex} · ${diskTagLabel}`,
     });
   }
 
@@ -505,12 +544,48 @@ export function collectChatGalleryGroups(ctx = getContextSafe(), settings = getS
     .map(({ mesId, items }) => ({ mesId, items }));
 }
 
+export function countOtherChatDiskFiles(ctx = getContextSafe(), diskFiles = chatDiskFiles) {
+  const curChatTag = computeChatScopeTag(ctx);
+  if (!curChatTag || !Array.isArray(diskFiles) || diskFiles.length === 0) return 0;
+
+  const inCurrentChat = new Set();
+  const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
+  for (const msg of chat) {
+    const bucket = msg?.extra?.[EXTRA_KEY];
+    if (!bucket || typeof bucket !== 'object') continue;
+    for (const swipeRec of Object.values(bucket)) {
+      if (!swipeRec || !Array.isArray(swipeRec.shots)) continue;
+      for (const shot of swipeRec.shots) {
+        if (shot?.imageUrl) inCurrentChat.add(extractBasename(shot.imageUrl));
+        for (const h of Array.isArray(shot?.history) ? shot.history : []) {
+          if (h?.imageUrl) inCurrentChat.add(extractBasename(h.imageUrl));
+        }
+      }
+    }
+  }
+
+  const seen = new Set();
+  let count = 0;
+  for (const rawFile of diskFiles) {
+    const baseName = extractBasename(rawFile);
+    if (!baseName || seen.has(baseName)) continue;
+    const parsed = parseLniImageFilename(baseName);
+    if (!parsed) continue;
+    seen.add(baseName);
+    if (inCurrentChat.has(baseName)) continue;
+    if (parsed.chatTag === curChatTag) continue;
+    count += 1;
+  }
+  return count;
+}
+
 export function collectDeletableChatDiskOrphans(
   ctx = getContextSafe(),
   settings = getSettings(),
   diskFiles = chatDiskFiles
 ) {
   const folder = sanitizeFolderName(getCurrentCharacterName(ctx));
+  const curChatTag = computeChatScopeTag(ctx);
   const displayedNames = new Set();
   const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
   for (const msg of chat) {
@@ -540,7 +615,15 @@ export function collectDeletableChatDiskOrphans(
   const deletable = [];
   for (const rawFile of Array.isArray(diskFiles) ? diskFiles : []) {
     const baseName = extractBasename(rawFile);
-    if (!/^lni_f\d+_s\d+_\d+_/i.test(baseName)) continue;
+    const parsed = parseLniImageFilename(baseName);
+    if (!parsed) continue;
+    // Cross-chat safety lock: when current chat has a chatTag, ONLY delete orphans that explicitly
+    // belong to THIS chatTag. Never delete other chats' images or untagged legacy files.
+    if (curChatTag) {
+      if (parsed.chatTag !== curChatTag) continue;
+    } else if (parsed.chatTag) {
+      continue;
+    }
     if (seen.has(baseName)) continue;
     seen.add(baseName);
     if (displayedNames.has(baseName) || favNames.has(baseName)) continue;
@@ -765,23 +848,55 @@ function buildUnsyncedPlaceholderHtml(item) {
   `;
 }
 
+function formatShortChatLabel(ctx = getContextSafe()) {
+  const full = getCurrentChatId(ctx);
+  if (!full) return '';
+  const charName = getCurrentCharacterName(ctx);
+  let label = full;
+  if (charName && label.startsWith(`${charName} - `)) {
+    label = label.slice(charName.length + 3);
+  }
+  return label.length > 24 ? `${label.slice(0, 23)}…` : label;
+}
+
 function renderChatStickyBar(groups) {
+  const ctx = getContextSafe();
+  const settings = getSettings();
   const totalImages = groups.reduce((acc, g) => acc + g.items.length, 0);
-  const summary = groups.length > 0 ? `本局 ${totalImages} 张 · ${groups.length} 个楼层` : '本局暂无生图';
-  const deletableOrphans = collectDeletableChatDiskOrphans(getContextSafe(), getSettings(), chatDiskFiles);
+  const shortChat = formatShortChatLabel(ctx);
+  const scopePrefix =
+    chatScopeMode === 'char_disk'
+      ? '同角色全部原图'
+      : shortChat
+        ? `当前聊天 · ${shortChat}`
+        : '当前聊天';
+  const summary =
+    groups.length > 0
+      ? `${scopePrefix} · ${totalImages} 张 · ${groups.length} 层`
+      : `${scopePrefix} · 暂无生图`;
+  const otherChatCount = countOtherChatDiskFiles(ctx, chatDiskFiles);
+  const deletableOrphans = collectDeletableChatDiskOrphans(ctx, settings, chatDiskFiles);
   const orphanCount = deletableOrphans.length;
+
+  const scopeStripHtml =
+    otherChatCount > 0 || chatScopeMode === 'char_disk'
+      ? `<div class="lni-gal-pill-strip" data-gal-strip="chat-scope">
+           <button type="button" class="lni-gal-pill ${chatScopeMode === 'current' ? 'is-active' : ''}" data-gal-chat-scope="current">仅当前聊天</button>
+           <button type="button" class="lni-gal-pill ${chatScopeMode === 'char_disk' ? 'is-active' : ''}" data-gal-chat-scope="char_disk">同角色全部原图${otherChatCount > 0 ? ` (+${otherChatCount})` : ''}</button>
+         </div>`
+      : '';
 
   const cleanupRowHtml =
     orphanCount > 0
       ? chatCleanupConfirmOpen
         ? `<div class="lni-gal-cleanup-confirm">
-             <span>确认清理 ${orphanCount} 张落选废图（不影响已显示与已收藏原图）</span>
+             <span>确认清理本聊天 ${orphanCount} 张落选废图（不影响已显示、已收藏及其他聊天原图）</span>
              <div class="lni-gal-cleanup-actions">
                <button type="button" class="lni-gal-pill" id="lni-gal-cleanup-cancel" ${chatCleanupBusy ? 'disabled' : ''}>取消</button>
                <button type="button" class="lni-gal-pill is-danger-pill" id="lni-gal-cleanup-confirm" ${chatCleanupBusy ? 'disabled' : ''}>${chatCleanupBusy ? '清理中...' : '确认清理'}</button>
              </div>
            </div>`
-        : `<button type="button" class="lni-gal-cleanup-trigger" id="lni-gal-cleanup-open" title="清理未展示且未收藏的历史废图">
+        : `<button type="button" class="lni-gal-cleanup-trigger" id="lni-gal-cleanup-open" title="仅清理当前聊天未展示且未收藏的历史废图">
              <i class="fa-regular fa-trash-can"></i>
              <span>清理落选废图 (${orphanCount})</span>
            </button>`
@@ -793,6 +908,7 @@ function renderChatStickyBar(groups) {
       ${orphanCount > 0 && !chatCleanupConfirmOpen ? cleanupRowHtml : ''}
     </div>
     ${orphanCount > 0 && chatCleanupConfirmOpen ? cleanupRowHtml : ''}
+    ${scopeStripHtml}
     <div class="lni-gal-pill-strip" data-gal-strip="chat-floors">
       <button type="button" class="lni-gal-pill ${chatFloorFilter === 'all' ? 'is-active' : ''}" data-gal-chat-floor="all">全部楼层</button>
       ${groups
@@ -1881,6 +1997,16 @@ function bindChatStickyEvents(stickyBar) {
     }
   });
 
+  stickyBar?.querySelectorAll('[data-gal-chat-scope]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextScope = btn.getAttribute('data-gal-chat-scope') === 'char_disk' ? 'char_disk' : 'current';
+      if (nextScope === chatScopeMode) return;
+      chatScopeMode = nextScope;
+      chatFloorFilter = 'all';
+      renderGallery({ resetScroll: true });
+    });
+  });
+
   stickyBar?.querySelectorAll('[data-gal-chat-floor]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const raw = btn.getAttribute('data-gal-chat-floor');
@@ -2235,6 +2361,7 @@ export async function refreshChatDiskFiles(
     }
   }
   const prevOrphanCount = collectDeletableChatDiskOrphans(ctx, settings, chatDiskFiles).length;
+  const prevOtherCount = countOtherChatDiskFiles(ctx, chatDiskFiles);
 
   chatDiskCacheFolder = folder;
   chatDiskFiles = res.files;
@@ -2251,8 +2378,9 @@ export async function refreshChatDiskFiles(
     if (hasNewOrphan) break;
   }
   const nextOrphanCount = collectDeletableChatDiskOrphans(ctx, settings, chatDiskFiles).length;
+  const nextOtherCount = countOtherChatDiskFiles(ctx, chatDiskFiles);
 
-  if (!hasNewOrphan && nextOrphanCount === prevOrphanCount) {
+  if (!hasNewOrphan && nextOrphanCount === prevOrphanCount && nextOtherCount === prevOtherCount) {
     return false;
   }
 
@@ -2334,9 +2462,16 @@ export function openGalleryDrawer({
 
   const ctx = getContextSafe();
   const curFolder = sanitizeFolderName(getCurrentCharacterName(ctx));
+  const curScopeKey = `${curFolder}::${getCurrentChatId(ctx)}`;
   if (chatDiskCacheFolder !== curFolder) {
     chatDiskCacheFolder = curFolder;
     chatDiskFiles = [];
+  }
+  if (lastOpenedChatScopeKey !== curScopeKey) {
+    lastOpenedChatScopeKey = curScopeKey;
+    chatScopeMode = 'current';
+    chatFloorFilter = 'all';
+    chatCleanupConfirmOpen = false;
   }
 
   galleryOverlayEl.hidden = false;

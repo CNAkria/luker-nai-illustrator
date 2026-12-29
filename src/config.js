@@ -515,6 +515,51 @@ export function getCurrentCharacterName(ctx = getContextSafe()) {
   return ch?.name || ctx.name2 || 'default';
 }
 
+export function getCurrentChatId(ctx = getContextSafe()) {
+  if (!ctx) return '';
+  const raw =
+    (typeof ctx.getCurrentChatId === 'function' ? ctx.getCurrentChatId() : '') ||
+    ctx.chatId ||
+    '';
+  return String(raw || '')
+    .replace(/\.jsonl$/i, '')
+    .trim();
+}
+
+export function computeChatScopeTag(ctx = getContextSafe()) {
+  const chatId = getCurrentChatId(ctx);
+  if (!chatId) return '';
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < chatId.length; i += 1) {
+    hash ^= chatId.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `c${hash.toString(16).padStart(8, '0')}`;
+}
+
+export function parseLniImageFilename(baseName) {
+  const clean = String(baseName || '').trim();
+  const tagged = clean.match(/^lni_(c[0-9a-f]{8})_f(\d+)_s(\d+)_(\d+)_/i);
+  if (tagged) {
+    return {
+      chatTag: tagged[1].toLowerCase(),
+      mesId: Number(tagged[2]),
+      swipeId: Number(tagged[3]),
+      shotIndex: Number(tagged[4]) || 1,
+    };
+  }
+  const legacy = clean.match(/^lni_f(\d+)_s(\d+)_(\d+)_/i);
+  if (legacy) {
+    return {
+      chatTag: '',
+      mesId: Number(legacy[1]),
+      swipeId: Number(legacy[2]),
+      shotIndex: Number(legacy[3]) || 1,
+    };
+  }
+  return null;
+}
+
 export function normalizeAnchorEntry(entry) {
   if (!entry || typeof entry !== 'object') return null;
   const name = String(entry.name || '').trim();

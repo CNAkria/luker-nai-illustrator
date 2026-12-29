@@ -466,8 +466,8 @@ async function runAllTests() {
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'manifest.json'), 'utf8'));
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   assert.equal(manifest.display_name, '🎨 CN的文生图插件');
-  assert.equal(manifest.version, '1.7.1');
-  assert.equal(pkg.version, '1.7.1');
+  assert.equal(manifest.version, '1.7.2');
+  assert.equal(pkg.version, '1.7.2');
 
   assert.equal(DEFAULT_SETTINGS.cardGlassStyle, 'frost_a');
   assert.equal(DEFAULT_SETTINGS.showCardEngineToggle, false);
@@ -3272,6 +3272,108 @@ async function runAllTests() {
       lpChatEl.remove();
     }
 
+    console.log('[27/27] v1.7.2 Multi-chat gallery isolation, chat-scoped filenames & cross-chat orphan deletion safety...');
+    const { computeChatScopeTag, parseLniImageFilename } = await import('../src/config.js');
+    const { countOtherChatDiskFiles } = await import('../src/gallery_drawer.js');
+
+    const ctxChatA = {
+      chatId: 'Sigea - 2026-12-20@10h00m00s',
+      getCurrentChatId: () => 'Sigea - 2026-12-20@10h00m00s',
+      characterId: 0,
+      characters: [{ name: 'Sigea', avatar: 'Sigea.png' }],
+      chat: [
+        { is_user: false, mes: '开局' },
+        {
+          is_user: false,
+          mes: '聊天A第1楼',
+          extra: {
+            luker_nai: {
+              '0': {
+                shots: [
+                  {
+                    id: 'a1',
+                    shotIndex: 1,
+                    titleZh: '聊天A第1楼插图',
+                    engine: 'v5',
+                    styleId: 'takaki-v5-porcelain',
+                    imageUrl: '/user/images/Sigea/lni_f1_s0_1_chatA_legacy.png',
+                  },
+                ],
+              },
+            },
+          },
+        },
+      ],
+    };
+    const tagA = computeChatScopeTag(ctxChatA);
+    assert.match(tagA, /^c[0-9a-f]{8}$/);
+
+    const ctxChatB = {
+      chatId: 'Sigea - 2026-12-30@06h30m00s',
+      getCurrentChatId: () => 'Sigea - 2026-12-30@06h30m00s',
+      characterId: 0,
+      characters: [{ name: 'Sigea', avatar: 'Sigea.png' }],
+      chat: [
+        { is_user: false, mes: '开局' },
+        {
+          is_user: false,
+          mes: '聊天B第1楼',
+          extra: {
+            luker_nai: {
+              '0': {
+                shots: [
+                  {
+                    id: 'b1',
+                    shotIndex: 1,
+                    titleZh: '聊天B第1楼插图',
+                    engine: 'v5',
+                    styleId: 'takaki-v5-porcelain',
+                    imageUrl: `/user/images/Sigea/lni_${computeChatScopeTag({ chatId: 'Sigea - 2026-12-30@06h30m00s' })}_f1_s0_1_2001.png`,
+                  },
+                ],
+              },
+            },
+          },
+        },
+      ],
+    };
+    const tagB = computeChatScopeTag(ctxChatB);
+    assert.notEqual(tagA, tagB, 'Different chats of same character must get distinct scope tags');
+
+    const parsedNew = parseLniImageFilename(`lni_${tagB}_f12_s0_2_9999.png`);
+    assert.deepEqual(parsedNew, { chatTag: tagB, mesId: 12, swipeId: 0, shotIndex: 2 });
+    const parsedLegacy = parseLniImageFilename('lni_f12_s0_2_9999.png');
+    assert.deepEqual(parsedLegacy, { chatTag: '', mesId: 12, swipeId: 0, shotIndex: 2 });
+
+    const sharedCharDisk = [
+      'lni_f1_s0_1_chatA_legacy.png',
+      `lni_${tagA}_f8_s0_1_chatA_floor8.png`,
+      `lni_${tagB}_f1_s0_1_2001.png`,
+      `lni_${tagB}_f1_s0_1_2000_orphanB.png`,
+    ];
+
+    // Default 'current' scope in Chat B MUST show ONLY Chat B's images (never Chat A's #1 legacy or #8 tagged!)
+    const chatBGroupsCurrent = collectChatGalleryGroups(ctxChatB, getSettings(), sharedCharDisk, { scope: 'current' });
+    assert.equal(chatBGroupsCurrent.length, 1, 'Chat B default gallery must only contain Chat B floor #1');
+    assert.equal(chatBGroupsCurrent[0].mesId, 1);
+    assert.deepEqual(
+      chatBGroupsCurrent[0].items.map((it) => it.filename),
+      [`lni_${tagB}_f1_s0_1_2001.png`, `lni_${tagB}_f1_s0_1_2000_orphanB.png`]
+    );
+    assert.equal(countOtherChatDiskFiles(ctxChatB, sharedCharDisk), 2, 'Must count 2 other-chat/legacy files');
+
+    // Explicit 'char_disk' scope shows all character images including Chat A's #8 & legacy #1
+    const chatBGroupsAll = collectChatGalleryGroups(ctxChatB, getSettings(), sharedCharDisk, { scope: 'char_disk' });
+    assert.deepEqual(chatBGroupsAll.map((g) => g.mesId), [8, 1]);
+
+    // Cross-chat orphan deletion safety: Chat B MUST ONLY flag Chat B's own tagged orphan, NEVER Chat A's files
+    const safeOrphansB = collectDeletableChatDiskOrphans(ctxChatB, getSettings(), sharedCharDisk);
+    assert.deepEqual(
+      safeOrphansB.map((x) => x.filename),
+      [`lni_${tagB}_f1_s0_1_2000_orphanB.png`],
+      'Chat B orphan cleanup MUST NOT delete Chat A images or untagged legacy images'
+    );
+
     resetV45CleanVaultCacheForTest();
     resetGalleryStateForTest();
     resetAgyTrialsVaultCacheForTest();
@@ -3287,7 +3389,7 @@ async function runAllTests() {
     else globalThis.__LUKER_TOP_STATUS_BAR__ = prevBus;
   }
 
-  console.log('\n[ALL 26 TEST SUITES PASSED] Zero errors.');
+  console.log('\n[ALL 27 TEST SUITES PASSED] Zero errors.');
 }
 
 runAllTests().catch((err) => {
