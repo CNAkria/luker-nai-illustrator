@@ -12,10 +12,12 @@ import {
   getSettings,
   getSortedStyles,
   isStylePinned,
-  recordStyleUsage,
+  resetStyleUsageCount,
   resolveStylePreviewUrl,
   setCharacterAnchors,
+  toggleExplicitStyleTarget,
   toggleStylePin,
+  touchStyleRecent,
   updateSettings,
 } from './config.js';
 import { STYLE_IDS_WITH_TRIALS } from './data/agy_trials_catalog.js';
@@ -40,6 +42,7 @@ let activeStyleQuery = '';
 let editingCustomStyle = null;
 let cachedLlmModels = [];
 let galleryOpener = null;
+let suppressStyleCardSelectUntil = 0;
 
 // Built-in calibrated V4.5 clean string vault (940 styles) — strictly lazy-loaded on click.
 const V940_VAULT_PAGE_SIZE = 30;
@@ -1248,7 +1251,7 @@ function renderStylesListHtml(settings) {
       const isCustom = s.category === 'custom';
       const isPinned = isStylePinned(s.id, settings);
       const usageCount = Number(usageMap[s.id]?.count || 0);
-      const isExplicitTarget = settings.explicitStyleId === s.id;
+      const isExplicitTarget = Boolean(settings.explicitAutoStyleEnabled) && settings.explicitStyleId === s.id;
       const previewUrl = resolveStylePreviewUrl(s);
       const hasTrials = STYLE_IDS_WITH_TRIALS.has(s.id);
       const displayBadge = formatStyleBadgeForDisplay(s.badge, s.engine);
@@ -1288,10 +1291,8 @@ function renderStylesListHtml(settings) {
           <div class="lni-style-foot">
             <div class="lni-style-tags">${escapeHtml((s.prefixPrompt || '').slice(0, 110))}</div>
             <div class="lni-style-foot-actions">
-              ${usageCount > 0 ? `<span class="lni-style-usage-tag">用过 ${usageCount} 次</span>` : ''}
-              <button type="button" class="lni-style-explicit-btn ${isExplicitTarget ? 'is-selected' : ''}" data-lni-set-explicit-style="${escapeHtml(s.id)}" title="设为 R18 瑟图自动分流画风">
-                ${isExplicitTarget ? 'R18 专属' : '设 R18'}
-              </button>
+              ${usageCount > 0 ? `<button type="button" class="lni-style-usage-btn" data-lni-style-chat-shots="${escapeHtml(s.id)}" data-lni-style-name="${escapeHtml(s.name)}" title="查看本局此画风生成的插图（长按可归零计数）"><span>已画 ${usageCount} 张</span></button>` : ''}
+              <button type="button" class="lni-style-explicit-btn ${isExplicitTarget ? 'is-selected' : ''}" data-lni-set-explicit-style="${escapeHtml(s.id)}" aria-pressed="${isExplicitTarget ? 'true' : 'false'}" title="${isExplicitTarget ? '当前为 R18 专属画风，再次点击关闭 R18 自动分流' : '设为 R18 瑟图自动分流画风'}">${isExplicitTarget ? 'R18 专属 ×' : '设 R18'}</button>
               ${
                 hasTrials
                   ? `<button type="button" class="lni-style-trials-btn" data-lni-style-trials="${escapeHtml(s.id)}" data-lni-style-name="${escapeHtml(s.name)}" title="查看该画风试跑实拍图" aria-label="查看该画风试跑图">
@@ -1679,26 +1680,145 @@ function bindBodyEvents(bodyEl) {
         e.stopPropagation();
         const id = btn.getAttribute('data-lni-set-explicit-style');
         if (!id) return;
-        const chosen = findStyleById(id, getSettings());
-        if (!chosen) return;
-        updateSettings({ explicitStyleId: chosen.id, explicitAutoStyleEnabled: true });
+        const res = toggleExplicitStyleTarget(id);
+        if (!res) return;
         patchMainStyleListDom(bodyEl);
-        showToast(`已设为 R18 专属画风：${chosen.name}`, 'ok');
+        refreshSummaryCard();
+        if (res.active) {
+          showToast(`已设为 R18 专属画风：${res.style.name}`, 'ok');
+        } else {
+          showToast('已关闭 R18 专属画风分流', 'info');
+        }
+      });
+    });
+
+    const USAGE_LONG_PRESS_MS = 520;
+    const USAGE_MOVE_CANCEL_PX = 10;
+    listHost.querySelectorAll('[data-lni-style-chat-shots]').forEach((btn) => {
+      const styleId = btn.getAttribute('data-lni-style-chat-shots');
+      const styleLabel = btn.getAttribute('data-lni-style-name') || '';
+      if (!styleId) return;
+
+      let pressTimer = null;
+      let activeKind = '';
+      let downX = 0;
+      let downY = 0;
+      let longPressFired = false;
+      let lastTouchEndAt = 0;
+
+      const clearPress = () => {
+        if (pressTimer) {
+          clearTimeout(pressTimer);
+          pressTimer = null;
+        }
+        activeKind = '';
+      };
+
+      const getCoords = (ev) => {
+        const pt = ev?.touches?.[0] || ev?.changedTouches?.[0] || ev;
+        return {
+          x: Number(pt?.clientX ?? 0),
+          y: Number(pt?.clientY ?? 0),
+        };
+      };
+
+      const startPress = (kind, e) => {
+        if ((kind === 'pointer' || kind === 'mouse') && e.button && e.button !== 0) return;
+        e.stopPropagation?.();
+        if (kind === 'mouse' && Date.now() - lastTouchEndAt < 450) return;
+        if (activeKind && activeKind !== kind) return;
+
+        clearPress();
+        activeKind = kind;
+        longPressFired = false;
+        const { x, y } = getCoords(e);
+        downX = x;
+        downY = y;
+
+        pressTimer = setTimeout(() => {
+          pressTimer = null;
+          activeKind = '';
+          longPressFired = true;
+          suppressStyleCardSelectUntil = Date.now() + 550;
+          try {
+            globalThis.navigator?.vibrate?.(14);
+          } catch {
+            // Ignore vibration failure on unsupported hosts.
+          }
+          resetStyleUsageCount(styleId);
+          patchMainStyleListDom(bodyEl);
+          showToast('已归零该画风生图计数', 'info');
+        }, USAGE_LONG_PRESS_MS);
+      };
+
+      const movePress = (kind, e) => {
+        if (!pressTimer || activeKind !== kind) return;
+        const { x, y } = getCoords(e);
+        if (Math.hypot(x - downX, y - downY) > USAGE_MOVE_CANCEL_PX) {
+          clearPress();
+        }
+      };
+
+      const endPress = (kind, e) => {
+        e?.stopPropagation?.();
+        if (longPressFired && e?.cancelable) {
+          e.preventDefault?.();
+        }
+        if (kind === 'touch') lastTouchEndAt = Date.now();
+        if (activeKind === kind) {
+          clearPress();
+        }
+      };
+
+      btn.addEventListener('pointerdown', (e) => startPress('pointer', e));
+      btn.addEventListener('pointermove', (e) => movePress('pointer', e));
+      btn.addEventListener('pointerup', (e) => endPress('pointer', e));
+      btn.addEventListener('pointercancel', (e) => endPress('pointer', e));
+      btn.addEventListener('pointerleave', (e) => endPress('pointer', e));
+
+      btn.addEventListener('touchstart', (e) => startPress('touch', e), { passive: true });
+      btn.addEventListener('touchmove', (e) => movePress('touch', e), { passive: true });
+      btn.addEventListener('touchend', (e) => endPress('touch', e));
+      btn.addEventListener('touchcancel', (e) => endPress('touch', e));
+
+      btn.addEventListener('mousedown', (e) => startPress('mouse', e));
+      btn.addEventListener('mousemove', (e) => movePress('mouse', e));
+      btn.addEventListener('mouseup', (e) => endPress('mouse', e));
+      btn.addEventListener('mouseleave', (e) => endPress('mouse', e));
+
+      btn.addEventListener('contextmenu', (e) => {
+        e.preventDefault?.();
+        e.stopPropagation?.();
+      });
+
+      btn.addEventListener('click', (e) => {
+        e.preventDefault?.();
+        e.stopPropagation?.();
+        clearPress();
+        if (longPressFired) {
+          longPressFired = false;
+          return;
+        }
+        closeWorkbenchDrawer();
+        galleryOpener?.({ source: 'chat', chatStyleId: styleId, styleLabel });
       });
     });
 
     listHost.querySelectorAll('[data-lni-select-style]').forEach((item) => {
       item.addEventListener('click', (e) => {
+        if (Date.now() < suppressStyleCardSelectUntil) {
+          return;
+        }
         if (
           e.target.closest(
-            '[data-lni-edit-style], [data-lni-del-style], [data-lni-preview-style], [data-lni-style-trials], [data-lni-pin-style], [data-lni-set-explicit-style]'
+            '[data-lni-edit-style], [data-lni-del-style], [data-lni-preview-style], [data-lni-style-trials], [data-lni-style-chat-shots], [data-lni-pin-style], [data-lni-set-explicit-style]'
           )
         ) {
           return;
         }
         const id = item.getAttribute('data-lni-select-style');
         const updated = updateSettings({ activeStyleId: id });
-        recordStyleUsage(id);
+        touchStyleRecent(id);
         const chosen = getActiveStyle(updated);
         patchMainStyleListDom(bodyEl);
         updateWorkbenchHeader(getSettings());
@@ -1822,7 +1942,7 @@ function bindBodyEvents(bodyEl) {
       const { importedCount, cards } = importStylePackFromJsonText(rawText);
       if (cards.length === 1) {
         updateSettings({ activeStyleId: cards[0].id });
-        recordStyleUsage(cards[0].id);
+        touchStyleRecent(cards[0].id);
       }
       activeStyleCategory = 'custom';
       renderWorkbenchContent({ resetScroll: false });
@@ -1904,7 +2024,7 @@ function bindBodyEvents(bodyEl) {
         list.unshift(card);
       }
       updateSettings({ customStyles: list, activeStyleId: card.id });
-      recordStyleUsage(card.id);
+      touchStyleRecent(card.id);
       if (shouldPin && !isStylePinned(card.id, getSettings())) {
         toggleStylePin(card.id);
       }
@@ -2029,7 +2149,7 @@ function bindBodyEvents(bodyEl) {
           list.unshift(card);
         }
         const updated = updateSettings({ customStyles: list, activeStyleId: card.id });
-        recordStyleUsage(card.id);
+        touchStyleRecent(card.id);
         updateWorkbenchHeader(updated);
         refreshSummaryCard();
         patchExtVaultResultsDom(bodyEl, { scrollTop: false });
@@ -2183,7 +2303,7 @@ function bindBodyEvents(bodyEl) {
     }
 
     updateSettings({ customStyles: list, activeStyleId: finalized.id });
-    recordStyleUsage(finalized.id);
+    touchStyleRecent(finalized.id);
     editingCustomStyle = null;
     renderWorkbenchContent({ resetScroll: false });
     refreshSummaryCard();

@@ -8,9 +8,10 @@ import {
   getSettings,
   isGalleryFavorited,
   parseLniImageFilename,
-  recordStyleUsage,
+  resetStyleUsageCount,
   sanitizeFolderName,
   toggleGalleryFavorite,
+  touchStyleRecent,
   updateSettings,
 } from './config.js';
 import {
@@ -63,6 +64,8 @@ let promptOverlayEl = null;
 let activeSource = 'chat'; // 'chat' | 'agy'
 let renderedStickyMode = '';
 let chatFloorFilter = 'all'; // 'all' | number
+let chatStyleFilterId = '';
+let chatStyleFilterLabel = '';
 let chatScopeMode = 'current'; // 'current' (only this chat) | 'char_disk' (all images in character folder)
 let lastOpenedChatScopeKey = '';
 let activeTargetMesId = null;
@@ -118,6 +121,8 @@ export function getGalleryStateForTest() {
   return {
     activeSource,
     chatScopeMode,
+    chatStyleFilterId,
+    chatStyleFilterLabel,
     agyGroupFilter,
     agyEngineFilter,
     agyModelFilter,
@@ -151,6 +156,8 @@ export function resetGalleryStateForTest() {
   activeSource = 'chat';
   renderedStickyMode = '';
   chatFloorFilter = 'all';
+  chatStyleFilterId = '';
+  chatStyleFilterLabel = '';
   chatScopeMode = 'current';
   lastOpenedChatScopeKey = '';
   activeTargetMesId = null;
@@ -281,7 +288,7 @@ export function applyStyleFromInspector(styleId) {
   const matched = findStyleById(styleId, getSettings());
   if (!matched) return null;
   updateSettings({ activeStyleId: matched.id });
-  recordStyleUsage(matched.id);
+  touchStyleRecent(matched.id);
   callbacks.onStyleChanged?.(matched);
   callbacks.onToast?.(`已切换画风为 ${stripExcl(matched.name)}`, 'ok');
   return matched;
@@ -544,6 +551,17 @@ export function collectChatGalleryGroups(
     .map(({ mesId, items }) => ({ mesId, items }));
 }
 
+function filterChatGroupsByStyle(groups, styleId = chatStyleFilterId) {
+  const cleanId = String(styleId || '').trim();
+  if (!cleanId) return Array.isArray(groups) ? groups : [];
+  return (Array.isArray(groups) ? groups : [])
+    .map((g) => ({
+      mesId: g.mesId,
+      items: (Array.isArray(g.items) ? g.items : []).filter((item) => item.styleId === cleanId),
+    }))
+    .filter((g) => g.items.length > 0);
+}
+
 export function countOtherChatDiskFiles(ctx = getContextSafe(), diskFiles = chatDiskFiles) {
   const curChatTag = computeChatScopeTag(ctx);
   if (!curChatTag || !Array.isArray(diskFiles) || diskFiles.length === 0) return 0;
@@ -768,7 +786,10 @@ function getAgyFavoritesCount() {
 
 function getActiveFilterCount() {
   if (activeSource === 'chat') {
-    return chatFloorFilter !== 'all' ? 1 : 0;
+    let n = 0;
+    if (chatFloorFilter !== 'all') n += 1;
+    if (chatStyleFilterId) n += 1;
+    return n;
   }
   let n = 0;
   if (agyGroupFilter !== 'all') n += 1;
@@ -902,11 +923,28 @@ function renderChatStickyBar(groups) {
            </button>`
       : '';
 
+  const chatStyleChipHtml = chatStyleFilterId
+    ? (() => {
+        const rawLabel =
+          chatStyleFilterLabel ||
+          findStyleById(chatStyleFilterId, settings)?.name ||
+          chatStyleFilterId;
+        const label = formatStyleFilterChipLabel(rawLabel) || rawLabel;
+        return `<div class="lni-gal-chat-style-row">
+          <button type="button" class="lni-gal-style-chip" id="lni-gal-clear-chat-style-chip" title="清除画风筛选">
+            <span class="lni-gal-style-chip-text">画风：${escapeHtml(label)}</span>
+            <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+          </button>
+        </div>`;
+      })()
+    : '';
+
   return `
     <div class="lni-gal-chat-sub-row">
       <div class="lni-gal-sub-line" id="lni-gallery-sub-text">${escapeHtml(summary)}</div>
       ${orphanCount > 0 && !chatCleanupConfirmOpen ? cleanupRowHtml : ''}
     </div>
+    ${chatStyleChipHtml}
     ${orphanCount > 0 && chatCleanupConfirmOpen ? cleanupRowHtml : ''}
     ${scopeStripHtml}
     <div class="lni-gal-pill-strip" data-gal-strip="chat-floors">
@@ -1084,6 +1122,28 @@ function renderChatGalleryBody(groups) {
   currentChatItemsByKey = new Map();
 
   if (groups.length === 0) {
+    if (chatStyleFilterId) {
+      const styleCount = Number(settings?.styleUsageMeta?.[chatStyleFilterId]?.count || 0);
+      return `
+        <div class="lni-gal-empty">
+          <div class="lni-gal-empty-icon"><i class="fa-regular fa-images"></i></div>
+          <div class="lni-gal-empty-title">当前聊天暂无此画风生成的插图</div>
+          <div class="lni-gal-empty-sub">该画风累计记录可能来自其他聊天或旧版切换计数</div>
+          <div class="lni-gal-empty-actions">
+            <button type="button" class="lni-btn lni-btn-primary lni-gal-state-btn" id="lni-gal-chat-clear-style">
+              <span>查看本局全部生图</span>
+            </button>
+            ${
+              styleCount > 0
+                ? `<button type="button" class="lni-btn lni-gal-state-btn" id="lni-gal-chat-reset-style-count">
+                     <span>归零该画风计数</span>
+                   </button>`
+                : ''
+            }
+          </div>
+        </div>
+      `;
+    }
     return `
       <div class="lni-gal-empty">
         <div class="lni-gal-empty-icon"><i class="fa-regular fa-images"></i></div>
@@ -1961,6 +2021,13 @@ function bindAgyPillsEvents(pillsHost) {
 }
 
 function bindChatStickyEvents(stickyBar) {
+  stickyBar?.querySelector('#lni-gal-clear-chat-style-chip')?.addEventListener('click', () => {
+    chatStyleFilterId = '';
+    chatStyleFilterLabel = '';
+    chatFloorFilter = 'all';
+    renderGallery({ resetScroll: true });
+  });
+
   stickyBar?.querySelector('#lni-gal-cleanup-open')?.addEventListener('click', () => {
     chatCleanupConfirmOpen = true;
     renderGallery({ resetScroll: false });
@@ -2177,6 +2244,20 @@ function bindGalleryBodyEvents(bodyEl) {
   if (!bodyEl) return;
   bindGalleryCardEvents(bodyEl);
 
+  bodyEl.querySelector('#lni-gal-chat-clear-style')?.addEventListener('click', () => {
+    chatStyleFilterId = '';
+    chatStyleFilterLabel = '';
+    chatFloorFilter = 'all';
+    renderGallery({ resetScroll: true });
+  });
+
+  bodyEl.querySelector('#lni-gal-chat-reset-style-count')?.addEventListener('click', () => {
+    if (!chatStyleFilterId) return;
+    resetStyleUsageCount(chatStyleFilterId);
+    callbacks.onToast?.('已归零该画风生图计数', 'info');
+    renderGallery({ resetScroll: false });
+  });
+
   bodyEl.querySelector('#lni-gal-load-more')?.addEventListener('click', () => {
     loadMoreAgyCardsIncremental();
   });
@@ -2303,7 +2384,8 @@ function renderGallery({ resetScroll = false, scrollTargetMesId = null } = {}) {
   if (activeSource === 'chat') {
     chatRenderCount += 1;
     disconnectInfiniteObserver();
-    const groups = collectChatGalleryGroups(ctx, settings, chatDiskFiles);
+    const allGroups = collectChatGalleryGroups(ctx, settings, chatDiskFiles);
+    const groups = filterChatGroupsByStyle(allGroups, chatStyleFilterId);
     stickyBar.innerHTML = renderChatStickyBar(groups);
     renderedStickyMode = 'chat';
     bindChatStickyEvents(stickyBar);
@@ -2419,6 +2501,7 @@ export function openGalleryDrawer({
   source = null,
   styleId = undefined,
   styleLabel = '',
+  chatStyleId = undefined,
 } = {}) {
   if (typeof document === 'undefined') return;
   ensureGalleryShell();
@@ -2456,6 +2539,22 @@ export function openGalleryDrawer({
     }
   }
 
+  if (chatStyleId !== undefined) {
+    const cleanChatStyleId = String(chatStyleId || '').trim();
+    chatStyleFilterId = cleanChatStyleId;
+    chatStyleFilterLabel = cleanChatStyleId
+      ? stripExcl(styleLabel || findStyleById(cleanChatStyleId, getSettings())?.name || cleanChatStyleId)
+      : '';
+    if (cleanChatStyleId) {
+      activeSource = 'chat';
+      activeTargetMesId = null;
+      chatFloorFilter = 'all';
+    }
+  } else if (activeSource === 'chat') {
+    chatStyleFilterId = '';
+    chatStyleFilterLabel = '';
+  }
+
   stickyManualCollapsed = false;
   setStickyCollapsed(false);
   lastBodyScrollTop = 0;
@@ -2474,14 +2573,15 @@ export function openGalleryDrawer({
     chatCleanupConfirmOpen = false;
   }
 
+  const effectiveTargetMesId = activeTargetMesId !== null ? activeTargetMesId : null;
   galleryOverlayEl.hidden = false;
   renderGallery({
-    resetScroll: !hasTarget,
-    scrollTargetMesId: hasTarget ? Number(targetMesId) : null,
+    resetScroll: effectiveTargetMesId === null,
+    scrollTargetMesId: effectiveTargetMesId,
   });
 
   if (activeSource === 'chat') {
-    refreshChatDiskFiles(hasTarget ? Number(targetMesId) : null);
+    refreshChatDiskFiles(effectiveTargetMesId);
   } else {
     agyVisibleCount = PAGE_SIZE;
     void ensureAgyVaultLoaded();

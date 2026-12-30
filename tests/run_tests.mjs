@@ -16,11 +16,14 @@ import {
   isGalleryFavorited,
   isStylePinned,
   recordStyleUsage,
+  resetStyleUsageCount,
   resolveDirectorRuntime,
   resolveStylePreviewUrl,
   saveSettings,
+  toggleExplicitStyleTarget,
   toggleGalleryFavorite,
   toggleStylePin,
+  touchStyleRecent,
 } from '../src/config.js';
 import {
   buildDirectorMessages,
@@ -132,6 +135,7 @@ import {
   renderWorkbenchContent,
   resetExternalVaultCacheForTest,
   resetV45CleanVaultCacheForTest,
+  setGalleryOpener,
   showToast,
   syncWorkbenchFullscreenState,
 } from '../src/ui_drawer.js';
@@ -465,12 +469,12 @@ async function runAllTests() {
   const sseOut = parseSsePayload(mockSse);
   assert.deepEqual(JSON.parse(sseOut), { shots: [{ shotIndex: 1, scenePrompt: '1girl' }] });
 
-  console.log('[8/28] v1.7.3 manifest branding, settings defaults & hydrateSettings boundary fallback...');
+  console.log('[8/29] v1.7.4 manifest branding, settings defaults & hydrateSettings boundary fallback...');
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'manifest.json'), 'utf8'));
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   assert.equal(manifest.display_name, '🎨 CN的文生图插件');
-  assert.equal(manifest.version, '1.7.3');
-  assert.equal(pkg.version, '1.7.3');
+  assert.equal(manifest.version, '1.7.4');
+  assert.equal(pkg.version, '1.7.4');
 
   assert.equal(DEFAULT_SETTINGS.cardGlassStyle, 'frost_a');
   assert.equal(DEFAULT_SETTINGS.showCardEngineToggle, false);
@@ -707,6 +711,79 @@ async function runAllTests() {
           sel.value = selMatch ? selMatch[1] : '';
           this.appendChild(sel);
         }
+        if (this._innerHTML.includes('id="lni-main-style-list"')) {
+          const listHost = new MockElement('div');
+          listHost.id = 'lni-main-style-list';
+          listHost.className = 'lni-style-list';
+          const listStart = this._innerHTML.indexOf('id="lni-main-style-list"');
+          const contentStart = this._innerHTML.indexOf('>', listStart);
+          listHost.innerHTML = contentStart >= 0 ? this._innerHTML.slice(contentStart + 1) : '';
+          this.appendChild(listHost);
+        } else if (this._innerHTML.includes('data-lni-select-style=')) {
+          const itemMatches = Array.from(
+            this._innerHTML.matchAll(/<div class="([^"]*lni-style-item[^"]*)" data-lni-select-style="([^"]+)">/g)
+          );
+          for (let idx = 0; idx < itemMatches.length; idx += 1) {
+            const m = itemMatches[idx];
+            const chunkStart = m.index;
+            const chunkEnd = idx + 1 < itemMatches.length ? itemMatches[idx + 1].index : this._innerHTML.length;
+            const chunk = this._innerHTML.slice(chunkStart, chunkEnd);
+            const card = new MockElement('div');
+            card.className = m[1];
+            card.setAttribute('data-lni-select-style', m[2]);
+
+            const usageMatch = chunk.match(
+              /<button[^>]*class="([^"]*lni-style-usage-btn[^"]*)"[^>]*data-lni-style-chat-shots="([^"]+)"[^>]*data-lni-style-name="([^"]*)"[^>]*>([\s\S]*?)<\/button>/
+            );
+            if (usageMatch) {
+              const uBtn = new MockElement('button');
+              uBtn.className = usageMatch[1];
+              uBtn.setAttribute('data-lni-style-chat-shots', usageMatch[2]);
+              uBtn.setAttribute('data-lni-style-name', usageMatch[3]);
+              uBtn.textContent = usageMatch[4].replace(/<[^>]+>/g, '').trim();
+              card.appendChild(uBtn);
+            }
+
+            const expMatch = chunk.match(
+              /<button[^>]*class="([^"]*lni-style-explicit-btn[^"]*)"[^>]*data-lni-set-explicit-style="([^"]+)"[^>]*aria-pressed="([^"]*)"[^>]*title="([^"]*)"[^>]*>([\s\S]*?)<\/button>/
+            );
+            if (expMatch) {
+              const eBtn = new MockElement('button');
+              eBtn.className = expMatch[1];
+              eBtn.setAttribute('data-lni-set-explicit-style', expMatch[2]);
+              eBtn.setAttribute('aria-pressed', expMatch[3]);
+              eBtn.title = expMatch[4];
+              eBtn.textContent = expMatch[5].replace(/<[^>]+>/g, '').trim();
+              card.appendChild(eBtn);
+            }
+
+            this.appendChild(card);
+          }
+        }
+        if (this._innerHTML.includes('id="lni-gal-clear-chat-style-chip"')) {
+          const chipMatch = this._innerHTML.match(
+            /<button[^>]*id="lni-gal-clear-chat-style-chip"[^>]*>([\s\S]*?)<\/button>/
+          );
+          const chipBtn = new MockElement('button');
+          chipBtn.id = 'lni-gal-clear-chat-style-chip';
+          chipBtn.className = 'lni-gal-style-chip';
+          chipBtn.textContent = chipMatch ? chipMatch[1].replace(/<[^>]+>/g, '').trim() : '';
+          this.appendChild(chipBtn);
+        }
+        if (this._innerHTML.includes('id="lni-gal-chat-clear-style"')) {
+          const clearBtn = new MockElement('button');
+          clearBtn.id = 'lni-gal-chat-clear-style';
+          clearBtn.className = 'lni-btn lni-btn-primary lni-gal-state-btn';
+          clearBtn.textContent = '查看本局全部生图';
+          this.appendChild(clearBtn);
+        }
+        if (this._innerHTML.includes('id="lni-gal-chat-reset-style-count"')) {
+          const resetBtn = new MockElement('button');
+          resetBtn.id = 'lni-gal-chat-reset-style-count';
+          resetBtn.className = 'lni-btn lni-gal-state-btn';
+          resetBtn.textContent = '归零该画风计数';
+          this.appendChild(resetBtn);
+        }
       }
       setAttribute(k, v) {
         const key = String(k);
@@ -789,15 +866,27 @@ async function runAllTests() {
         );
       }
       click() {
-        this.dispatchEvent({
+        const evt = {
           type: 'click',
           target: this,
+          _stopped: false,
+          _stoppedImmediate: false,
           preventDefault() {},
-          stopPropagation() {},
+          stopPropagation() {
+            this._stopped = true;
+          },
           stopImmediatePropagation() {
             this._stoppedImmediate = true;
+            this._stopped = true;
           },
-        });
+        };
+        let node = this;
+        while (node) {
+          evt.currentTarget = node;
+          node.dispatchEvent(evt);
+          if (evt._stopped) break;
+          node = node.parentNode;
+        }
       }
       dispatchEvent(evt) {
         const list = this.listeners.get(evt.type) || [];
@@ -823,6 +912,9 @@ async function runAllTests() {
           return this.matchesSimple(compoundAttr[1]) && this.getAttribute(compoundAttr[2]) === compoundAttr[3];
         }
         if (s.startsWith('#')) return this.id === s.slice(1);
+        if (s.startsWith('.') && s.includes('.', 1) && !s.includes('[')) {
+          return s.split('.').filter(Boolean).every((cls) => this.classList.contains(cls));
+        }
         if (s.startsWith('.')) return this.classList.contains(s.slice(1));
         const attrEq = s.match(/^\[([a-zA-Z0-9_-]+)="([^"]*)"\]$/);
         if (attrEq) return this.getAttribute(attrEq[1]) === attrEq[2];
@@ -3553,6 +3645,336 @@ async function runAllTests() {
       );
     }
 
+    console.log('[29/29] v1.7.4 R18 toggle-off sync, touchStyleRecent vs recordStyleUsage, usage pill long-press reset & chatStyleId gallery filter...');
+    const v174ExtSettings = {};
+    const v174Chat = [
+      { is_user: false, mes: '开场白' },
+      {
+        is_user: false,
+        name: 'Grace',
+        swipe_id: 0,
+        mes: '第一楼双图记录',
+        extra: {
+          luker_nai: {
+            '0': {
+              shots: [
+                {
+                  id: 's174_a',
+                  shotIndex: 1,
+                  titleZh: '瓷感日常镜',
+                  engine: 'v5',
+                  styleId: 'takaki-v5-porcelain',
+                  imageUrl: '/user/images/Grace/lni_v174_f1_a.png',
+                },
+                {
+                  id: 's174_b',
+                  shotIndex: 2,
+                  titleZh: '厚涂光影镜',
+                  engine: 'v5',
+                  styleId: 'iflove-v5-ask-freng',
+                  imageUrl: '/user/images/Grace/lni_v174_f1_b.png',
+                },
+              ],
+            },
+          },
+        },
+      },
+      {
+        is_user: false,
+        name: 'Grace',
+        swipe_id: 0,
+        mes: '第二楼单图记录',
+        extra: {
+          luker_nai: {
+            '0': {
+              shots: [
+                {
+                  id: 's174_c',
+                  shotIndex: 1,
+                  titleZh: '第二楼瓷感镜',
+                  engine: 'v5',
+                  styleId: 'takaki-v5-porcelain',
+                  imageUrl: '/user/images/Grace/lni_v174_f2_c.png',
+                },
+              ],
+            },
+          },
+        },
+      },
+    ];
+    globalThis.SillyTavern = {
+      getContext: () => ({
+        chatId: 'Grace - v174-regression',
+        getCurrentChatId: () => 'Grace - v174-regression',
+        characterId: 0,
+        characters: [{ name: 'Grace', avatar: 'Grace.png' }],
+        chat: v174Chat,
+        extensionSettings: v174ExtSettings,
+        saveSettingsDebounced: () => {},
+        saveChatDebounced: () => {},
+      }),
+    };
+    const v174GalleryToasts = [];
+    initGalleryDrawer({
+      onToast: (msg, type) => v174GalleryToasts.push({ msg, type }),
+    });
+    const v174OpenedOpts = [];
+    setGalleryOpener((opts) => {
+      v174OpenedOpts.push(opts);
+      openGalleryDrawer(opts);
+    });
+
+    // 1) toggleExplicitStyleTarget: enable -> toggle off same -> switch to another & enable; DOM sync when disabled
+    saveSettings({
+      ...DEFAULT_SETTINGS,
+      explicitAutoStyleEnabled: false,
+      explicitStyleId: 'ba01-ratatatat74-v45',
+      pinnedStyleIds: [],
+      styleUsageMeta: {},
+    });
+    openWorkbenchDrawer('styles');
+    const styleListInit = mockDoc.getElementById('lni-sheet-overlay').querySelector('#lni-main-style-list');
+    assert.equal(
+      styleListInit.querySelectorAll('.lni-style-explicit-btn.is-selected').length,
+      0,
+      'When explicitAutoStyleEnabled is false, NO style card may highlight .lni-style-explicit-btn.is-selected'
+    );
+    assert.equal(styleListInit.innerHTML.includes('R18 专属 ×'), false);
+
+    const toggleMissing = toggleExplicitStyleTarget('non_existent_style_id');
+    assert.equal(toggleMissing, null);
+
+    const toggleOn1 = toggleExplicitStyleTarget('ba01-ratatatat74-v45');
+    assert.equal(toggleOn1.active, true);
+    assert.equal(getSettings().explicitAutoStyleEnabled, true);
+    assert.equal(getSettings().explicitStyleId, 'ba01-ratatatat74-v45');
+
+    const toggleOff1 = toggleExplicitStyleTarget('ba01-ratatatat74-v45');
+    assert.equal(toggleOff1.active, false);
+    assert.equal(getSettings().explicitAutoStyleEnabled, false);
+
+    const toggleSwitch = toggleExplicitStyleTarget('ba02-terasumc-v45');
+    assert.equal(toggleSwitch.active, true);
+    assert.equal(getSettings().explicitAutoStyleEnabled, true);
+    assert.equal(getSettings().explicitStyleId, 'ba02-terasumc-v45');
+
+    // DOM click toggle-on -> click same button to toggle-off -> click another to switch & enable
+    renderWorkbenchContent({ resetScroll: false });
+    const styleListAfterSwitch = mockDoc.getElementById('lni-sheet-overlay').querySelector('#lni-main-style-list');
+    const selectedExpBtns = styleListAfterSwitch.querySelectorAll('.lni-style-explicit-btn.is-selected');
+    assert.equal(selectedExpBtns.length, 1);
+    assert.equal(selectedExpBtns[0].getAttribute('data-lni-set-explicit-style'), 'ba02-terasumc-v45');
+    assert.equal(selectedExpBtns[0].getAttribute('aria-pressed'), 'true');
+    assert.equal(selectedExpBtns[0].textContent, 'R18 专属 ×');
+
+    // Click same R18 button in DOM -> turns off
+    selectedExpBtns[0].click();
+    assert.equal(getSettings().explicitAutoStyleEnabled, false);
+    assert.equal(
+      mockDoc.getElementById('lni-sheet-overlay').querySelector('#lni-main-style-list').querySelectorAll('.lni-style-explicit-btn.is-selected').length,
+      0,
+      'Clicking active R18 button again must clear all .is-selected highlights'
+    );
+
+    // Click another style's R18 button -> switches and activates without incrementing usage count
+    const targetExpBtn = mockDoc
+      .getElementById('lni-sheet-overlay')
+      .querySelector('#lni-main-style-list')
+      .querySelector('[data-lni-set-explicit-style="ba01-ratatatat74-v45"]');
+    assert.ok(targetExpBtn);
+    targetExpBtn.click();
+    assert.equal(getSettings().explicitAutoStyleEnabled, true);
+    assert.equal(getSettings().explicitStyleId, 'ba01-ratatatat74-v45');
+    assert.equal(Number(getSettings().styleUsageMeta?.['ba01-ratatatat74-v45']?.count || 0), 0);
+
+    // 2) touchStyleRecent vs recordStyleUsage vs resetStyleUsageCount + hydrateSettings count === 0 preservation
+    saveSettings({
+      ...DEFAULT_SETTINGS,
+      pinnedStyleIds: [],
+      styleUsageMeta: {},
+      explicitAutoStyleEnabled: false,
+    });
+    const t1 = touchStyleRecent('iflove-v5-ask-freng', 5000);
+    const t2 = touchStyleRecent('iflove-v5-ask-freng', 6000);
+    const t3 = touchStyleRecent('iflove-v5-ask-freng', 7000);
+    assert.equal(t1.count, 0);
+    assert.equal(t2.count, 0);
+    assert.equal(t3.count, 0);
+    assert.ok(t3.lastUsedAt >= 7000);
+    assert.equal(
+      hydrateSettings({ styleUsageMeta: { 'iflove-v5-ask-freng': { lastUsedAt: 7000, count: 0 } } }).styleUsageMeta['iflove-v5-ask-freng'].count,
+      0,
+      'hydrateSettings must preserve count === 0 when lastUsedAt > 0'
+    );
+    const recentAfterTouch = getSortedStyles(getSettings(), { category: 'pinned_recent' });
+    assert.equal(
+      recentAfterTouch.some((s) => s.id === 'iflove-v5-ask-freng'),
+      true,
+      'Style with lastUsedAt > 0 and count === 0 must still appear in pinned_recent'
+    );
+
+    renderWorkbenchContent({ resetScroll: false });
+    const listAfterTouch = mockDoc.getElementById('lni-sheet-overlay').querySelector('#lni-main-style-list');
+    assert.equal(
+      listAfterTouch.querySelector('[data-lni-style-chat-shots="iflove-v5-ask-freng"]'),
+      null,
+      'Style with count === 0 must NOT render .lni-style-usage-btn'
+    );
+
+    // applyStyleFromInspector also uses touchStyleRecent and must NEVER increment count
+    applyStyleFromInspector('iflove-v5-ask-freng');
+    assert.equal(Number(getSettings().styleUsageMeta['iflove-v5-ask-freng']?.count || 0), 0);
+
+    // recordStyleUsage increments count strictly and renders 已画 X 张
+    recordStyleUsage('iflove-v5-ask-freng', 8000);
+    recordStyleUsage('iflove-v5-ask-freng', 9000);
+    assert.equal(getSettings().styleUsageMeta['iflove-v5-ask-freng'].count, 2);
+    renderWorkbenchContent({ resetScroll: false });
+    const listAfterRecord = mockDoc.getElementById('lni-sheet-overlay').querySelector('#lni-main-style-list');
+    const usagePill = listAfterRecord.querySelector('[data-lni-style-chat-shots="iflove-v5-ask-freng"]');
+    assert.ok(usagePill, 'Style with count > 0 must render .lni-style-usage-btn');
+    assert.equal(usagePill.textContent, '已画 2 张');
+
+    // Clicking card directly selects style & touches recent WITHOUT incrementing count
+    const cardEl = listAfterRecord.querySelector('[data-lni-select-style="iflove-v5-ask-freng"]');
+    assert.ok(cardEl);
+    cardEl.click();
+    assert.equal(getSettings().activeStyleId, 'iflove-v5-ask-freng');
+    assert.equal(getSettings().styleUsageMeta['iflove-v5-ask-freng'].count, 2, 'Clicking style card must NEVER increment count');
+
+    // Clicking [data-lni-style-chat-shots] capsule must NOT bubble to card or increment count, and opens chat gallery filtered by style
+    const usagePill2 = mockDoc
+      .getElementById('lni-sheet-overlay')
+      .querySelector('#lni-main-style-list')
+      .querySelector('[data-lni-style-chat-shots="iflove-v5-ask-freng"]');
+    assert.ok(usagePill2);
+    usagePill2.click();
+    assert.equal(getSettings().styleUsageMeta['iflove-v5-ask-freng'].count, 2, 'Clicking usage capsule must NEVER increment count');
+    assert.equal(v174OpenedOpts.length, 1);
+    assert.equal(v174OpenedOpts[0].source, 'chat');
+    assert.equal(v174OpenedOpts[0].chatStyleId, 'iflove-v5-ask-freng');
+    assert.equal(mockDoc.getElementById('lni-sheet-overlay').hidden, true, 'Short-tap usage pill must close workbench');
+
+    // Check filtered gallery DOM: only floor #1 shot B (iflove-v5-ask-freng) is rendered, floor #2 is excluded
+    const galOverlayV174 = mockDoc.getElementById('lni-gallery-overlay');
+    const galStickyV174 = galOverlayV174.querySelector('#lni-gallery-sticky-bar');
+    const galBodyV174 = galOverlayV174.querySelector('#lni-gallery-body');
+    assert.equal(getGalleryStateForTest().chatStyleFilterId, 'iflove-v5-ask-freng');
+    assert.equal(galBodyV174.innerHTML.includes('lni_v174_f1_b.png'), true, 'Filtered gallery must include matching style shot');
+    assert.equal(galBodyV174.innerHTML.includes('lni_v174_f1_a.png'), false, 'Filtered gallery must exclude non-matching shot on same floor');
+    assert.equal(galBodyV174.innerHTML.includes('lni_v174_f2_c.png'), false, 'Filtered gallery must exclude non-matching floor #2');
+    assert.equal(galStickyV174.innerHTML.includes('#2 ('), false, 'Floor pills must omit floors empty after style filter');
+    const clearChipBtn = galStickyV174.querySelector('#lni-gal-clear-chat-style-chip');
+    assert.ok(clearChipBtn, 'Filtered chat gallery must render #lni-gal-clear-chat-style-chip');
+    assert.equal(clearChipBtn.textContent.startsWith('画风：'), true);
+    assert.equal(clearChipBtn.textContent.endsWith('×'), false, 'Close icon must not live at end of truncating text span');
+    assert.match(
+      galStickyV174.innerHTML,
+      /<button[^>]*id="lni-gal-clear-chat-style-chip"[^>]*>\s*<span class="lni-gal-style-chip-text">画风：[^<]+<\/span>\s*<i class="fa-solid fa-xmark" aria-hidden="true"><\/i>\s*<\/button>/,
+      'Chat style filter chip must place fa-xmark outside .lni-gal-style-chip-text so 360px ellipsis never clips it'
+    );
+
+    // Clicking #lni-gal-clear-chat-style-chip clears filter and restores all 3 chat shots
+    clearChipBtn.click();
+    assert.equal(getGalleryStateForTest().chatStyleFilterId, '');
+    assert.equal(galBodyV174.innerHTML.includes('lni_v174_f1_a.png'), true);
+    assert.equal(galBodyV174.innerHTML.includes('lni_v174_f1_b.png'), true);
+    assert.equal(galBodyV174.innerHTML.includes('lni_v174_f2_c.png'), true);
+
+    // Filtered empty state with count > 0 exposes clear & reset count buttons
+    recordStyleUsage('ba03-asanagi-v5', 9500);
+    openGalleryDrawer({ source: 'chat', chatStyleId: 'ba03-asanagi-v5' });
+    assert.equal(galBodyV174.innerHTML.includes('当前聊天暂无此画风生成的插图'), true);
+    assert.equal(galBodyV174.innerHTML.includes('该画风累计记录可能来自其他聊天或旧版切换计数'), true);
+    assert.ok(galBodyV174.querySelector('#lni-gal-chat-clear-style'));
+    const emptyResetBtn = galBodyV174.querySelector('#lni-gal-chat-reset-style-count');
+    assert.ok(emptyResetBtn, 'Empty state must render #lni-gal-chat-reset-style-count when count > 0');
+    emptyResetBtn.click();
+    assert.equal(getSettings().styleUsageMeta['ba03-asanagi-v5'].count, 0, 'Empty state reset button must zero usage count');
+    assert.ok(getSettings().styleUsageMeta['ba03-asanagi-v5'].lastUsedAt > 0, 'Reset must preserve lastUsedAt');
+    assert.equal(
+      v174GalleryToasts.some((t) => t.msg === '已归零该画风生图计数' && t.type === 'info'),
+      true
+    );
+    assert.equal(galBodyV174.querySelector('#lni-gal-chat-reset-style-count'), null, 'Reset button disappears after count hits 0');
+
+    // Re-open gallery normally without chatStyleId -> resets chatStyleFilterId and displays all chat shots
+    openGalleryDrawer({ source: 'chat', chatStyleId: 'ba03-asanagi-v5' });
+    assert.equal(getGalleryStateForTest().chatStyleFilterId, 'ba03-asanagi-v5');
+    openGalleryDrawer({ source: 'chat' });
+    assert.equal(getGalleryStateForTest().chatStyleFilterId, '', 'Normal chat gallery open must reset leftover chatStyleFilterId');
+    assert.equal(galBodyV174.innerHTML.includes('lni_v174_f1_a.png'), true);
+    assert.equal(galBodyV174.innerHTML.includes('lni_v174_f2_c.png'), true);
+
+    // 3) Direct resetStyleUsageCount unit check & long-press (>=520ms) reset in workbench DOM (suppressing follow-up click)
+    const resetRes = resetStyleUsageCount('iflove-v5-ask-freng');
+    assert.equal(resetRes.count, 0);
+    assert.ok(resetRes.lastUsedAt > 0);
+    assert.equal(
+      getSortedStyles(getSettings(), { category: 'pinned_recent' }).some((s) => s.id === 'iflove-v5-ask-freng'),
+      true,
+      'After resetStyleUsageCount, style must retain lastUsedAt sorting in pinned_recent'
+    );
+    assert.equal(resetStyleUsageCount('never_used_style_id'), null);
+
+    recordStyleUsage('iflove-v5-ask-freng', 10000);
+    saveSettings({ ...getSettings(), activeStyleId: 'takaki-v5-porcelain' });
+    openWorkbenchDrawer('styles');
+    const lpUsageBtn = mockDoc
+      .getElementById('lni-sheet-overlay')
+      .querySelector('#lni-main-style-list')
+      .querySelector('[data-lni-style-chat-shots="iflove-v5-ask-freng"]');
+    assert.ok(lpUsageBtn);
+    const opensBeforeLp = v174OpenedOpts.length;
+    // Drag > 10px cancels long press
+    lpUsageBtn.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 10, clientY: 10, stopPropagation() {} });
+    lpUsageBtn.dispatchEvent({ type: 'pointermove', clientX: 28, clientY: 10 });
+    await new Promise((r) => setTimeout(r, 560));
+    lpUsageBtn.dispatchEvent({ type: 'pointerup', button: 0, clientX: 28, clientY: 10, stopPropagation() {} });
+    assert.equal(getSettings().styleUsageMeta['iflove-v5-ask-freng'].count, 1, 'Moving >10px must cancel long-press reset');
+
+    // Genuine stationary 520ms+ long press resets count, suppresses synthetic follow-up click & guards ghost click on parent card
+    let endPressPrevented = false;
+    lpUsageBtn.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 10, clientY: 10, stopPropagation() {} });
+    await new Promise((r) => setTimeout(r, 560));
+    lpUsageBtn.dispatchEvent({
+      type: 'pointerup',
+      button: 0,
+      clientX: 10,
+      clientY: 10,
+      cancelable: true,
+      preventDefault() {
+        endPressPrevented = true;
+      },
+      stopPropagation() {},
+    });
+    assert.equal(endPressPrevented, true, 'endPress must call preventDefault on cancelable event after long-press');
+    lpUsageBtn.click();
+    assert.equal(getSettings().styleUsageMeta['iflove-v5-ask-freng'].count, 0, '520ms long-press must zero style usage count');
+    assert.equal(v174OpenedOpts.length, opensBeforeLp, 'Synthetic click after long-press must be suppressed and not open gallery');
+    const patchedListAfterLp = mockDoc.getElementById('lni-sheet-overlay').querySelector('#lni-main-style-list');
+    assert.equal(
+      patchedListAfterLp.querySelector('[data-lni-style-chat-shots="iflove-v5-ask-freng"]'),
+      null,
+      'Patched style list must remove usage pill once count reaches 0'
+    );
+    const parentCardAfterLp = patchedListAfterLp.querySelector('[data-lni-select-style="iflove-v5-ask-freng"]');
+    assert.ok(parentCardAfterLp);
+    parentCardAfterLp.click();
+    assert.equal(
+      getSettings().activeStyleId,
+      'takaki-v5-porcelain',
+      'Ghost click on parent .lni-style-item immediately after long-press reset must NOT switch activeStyleId'
+    );
+
+    // 4) CSS assertions for v1.7.4 pill buttons & mobile touch target expansion
+    const v174Css = fs.readFileSync(path.join(ROOT_DIR, 'style.css'), 'utf8');
+    assert.equal(v174Css.includes('.lni-style-usage-btn'), true);
+    assert.equal(v174Css.includes('.lni-style-usage-btn::after'), true);
+    assert.equal(v174Css.includes('inset: -7px -2px;'), true);
+    assert.equal(v174Css.includes('touch-action: manipulation;'), true);
+    assert.equal(v174Css.includes('.lni-style-usage-tag'), false, 'Legacy non-interactive .lni-style-usage-tag CSS must be replaced');
+
     resetBundledVibePackCacheForTest();
     resetV45CleanVaultCacheForTest();
     resetGalleryStateForTest();
@@ -3569,7 +3991,7 @@ async function runAllTests() {
     else globalThis.__LUKER_TOP_STATUS_BAR__ = prevBus;
   }
 
-  console.log('\n[ALL 28 TEST SUITES PASSED] Zero errors.');
+  console.log('\n[ALL 29 TEST SUITES PASSED] Zero errors.');
 }
 
 runAllTests().catch((err) => {

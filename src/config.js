@@ -290,7 +290,7 @@ export function hydrateSettings(raw) {
       if (!id || !v || typeof v !== 'object') continue;
       const lastUsedAt = Number(v.lastUsedAt);
       const count = Number(v.count);
-      if (Number.isFinite(lastUsedAt) && lastUsedAt > 0 && Number.isFinite(count) && count > 0) {
+      if (Number.isFinite(lastUsedAt) && lastUsedAt > 0 && Number.isFinite(count) && count >= 0) {
         cleanUsage[id] = { lastUsedAt: Math.round(lastUsedAt), count: Math.round(count) };
       }
     }
@@ -402,6 +402,36 @@ export function toggleStylePin(styleId) {
   return { pinned, pinnedStyleIds: next.pinnedStyleIds };
 }
 
+export function toggleExplicitStyleTarget(styleId) {
+  const id = String(styleId || '').trim();
+  if (!id) return null;
+  const settings = getSettings();
+  const chosen = findStyleById(id, settings);
+  if (!chosen) return null;
+  if (Boolean(settings.explicitAutoStyleEnabled) && settings.explicitStyleId === chosen.id) {
+    const next = updateSettings({ explicitAutoStyleEnabled: false });
+    return { active: false, style: chosen, settings: next };
+  }
+  const next = updateSettings({ explicitStyleId: chosen.id, explicitAutoStyleEnabled: true });
+  return { active: true, style: chosen, settings: next };
+}
+
+export function touchStyleRecent(styleId, nowTs = Date.now()) {
+  const id = String(styleId || '').trim();
+  if (!id) return null;
+  const settings = getSettings();
+  const prevMeta = settings.styleUsageMeta && typeof settings.styleUsageMeta === 'object' ? settings.styleUsageMeta : {};
+  const prev = prevMeta[id] || { lastUsedAt: 0, count: 0 };
+  const prevCount = Number(prev.count);
+  const entry = {
+    lastUsedAt: Math.max(Number(nowTs) || Date.now(), Number(prev.lastUsedAt || 0) + 1),
+    count: Number.isFinite(prevCount) ? Math.max(0, Math.round(prevCount)) : 0,
+  };
+  const nextMeta = { ...prevMeta, [id]: entry };
+  updateSettings({ styleUsageMeta: nextMeta });
+  return entry;
+}
+
 export function recordStyleUsage(styleId, nowTs = Date.now()) {
   const id = String(styleId || '').trim();
   if (!id) return null;
@@ -413,6 +443,25 @@ export function recordStyleUsage(styleId, nowTs = Date.now()) {
     count: Number(prev.count || 0) + 1,
   };
   const nextMeta = { ...prevMeta, [id]: entry };
+  updateSettings({ styleUsageMeta: nextMeta });
+  return entry;
+}
+
+export function resetStyleUsageCount(styleId) {
+  const id = String(styleId || '').trim();
+  if (!id) return null;
+  const settings = getSettings();
+  const prevMeta = settings.styleUsageMeta && typeof settings.styleUsageMeta === 'object' ? settings.styleUsageMeta : {};
+  const prev = prevMeta[id];
+  const nextMeta = { ...prevMeta };
+  const prevLast = Number(prev?.lastUsedAt || 0);
+  let entry = null;
+  if (Number.isFinite(prevLast) && prevLast > 0) {
+    entry = { lastUsedAt: Math.round(prevLast), count: 0 };
+    nextMeta[id] = entry;
+  } else {
+    delete nextMeta[id];
+  }
   updateSettings({ styleUsageMeta: nextMeta });
   return entry;
 }
@@ -433,7 +482,7 @@ export function getSortedStyles(settings = getSettings(), { category = 'all', en
   const filtered = indexed.filter(({ style }) => {
     if (category === 'pinned_recent') {
       const isPin = pinOrderMap.has(style.id);
-      const used = Number(usageMap[style.id]?.count || 0) > 0;
+      const used = Number(usageMap[style.id]?.lastUsedAt || 0) > 0 || Number(usageMap[style.id]?.count || 0) > 0;
       if (!isPin && !used) return false;
     } else if (category && category !== 'all') {
       if (style.category !== category) return false;
