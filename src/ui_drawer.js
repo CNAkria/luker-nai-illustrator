@@ -22,7 +22,12 @@ import { STYLE_IDS_WITH_TRIALS } from './data/agy_trials_catalog.js';
 import { extractCharacterAnchorsViaLlm, fetchAvailableLlmModels } from './director.js';
 import { openFloatingViewer } from './floating_viewer.js';
 import { refreshActiveProgressBars, syncAllVisibleFloors } from './floor_renderer.js';
-import { fetchNaiQuota, getCachedQuota, sanitizeNaiWeightColons } from './nai_client.js';
+import {
+  fetchNaiQuota,
+  getCachedQuota,
+  sanitizeNaiWeightColons,
+  sanitizeZeroAnlasCachedVibes,
+} from './nai_client.js';
 import { openNativeFormattingDrawer, syncTopBarButton } from './top_bar_button.js';
 import { extractStyleCardFromNaiPng } from './zip_png.js';
 
@@ -130,7 +135,7 @@ function normalizeImportedStyleCard(raw, { idPrefixOnBuiltinConflict = 'imp_' } 
   const scale = Number.isFinite(Number(rawParams.scale)) ? Number(rawParams.scale) : engine === 'v5' ? 5.8 : 6.0;
   const cfgRescale = Number.isFinite(Number(rawParams.cfgRescale)) ? Number(rawParams.cfgRescale) : engine === 'v5' ? 0.22 : 0.28;
 
-  return {
+  const card = {
     id,
     name: name || `导入画风 (${engine === 'v5' ? 'V5' : 'V4.5'})`,
     category: 'custom',
@@ -152,6 +157,18 @@ function normalizeImportedStyleCard(raw, { idPrefixOnBuiltinConflict = 'imp_' } 
       variety: Boolean(rawParams.variety),
     },
   };
+
+  if (engine === 'v45') {
+    if (typeof raw.vibePackId === 'string' && raw.vibePackId.trim()) {
+      card.vibePackId = raw.vibePackId.trim();
+    }
+    const validCachedVibes = sanitizeZeroAnlasCachedVibes(raw.cachedVibes);
+    if (validCachedVibes.length > 0) {
+      card.cachedVibes = validCachedVibes;
+    }
+  }
+
+  return card;
 }
 
 export function buildStyleCardFromV940Item(item) {

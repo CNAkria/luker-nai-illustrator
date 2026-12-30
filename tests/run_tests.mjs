@@ -38,8 +38,11 @@ import {
   buildNaiRequestBody,
   enforceZeroAnlasParameters,
   generateIllustrationWithNai,
+  loadBundledVibePack,
+  resetBundledVibePackCacheForTest,
   resolveEffectiveStyleForGeneration,
   sanitizeNaiWeightColons,
+  sanitizeZeroAnlasCachedVibes,
 } from '../src/nai_client.js';
 import {
   clearWorldbookAnchorCache,
@@ -331,8 +334,8 @@ async function runAllTests() {
     }
   }
 
-  console.log('[2/25] Built-in 70 style presets (16 original + 38 zero-Anlas + 16 doujin masters) & V4.5 fallback pairing...');
-  assert.equal(BUILTIN_STYLES.length, 70);
+  console.log('[2/28] Built-in 71 style presets (16 original + 39 zero-Anlas incl. 4-vibe + 16 doujin masters) & V4.5 fallback pairing...');
+  assert.equal(BUILTIN_STYLES.length, 71);
   assert.equal(BUILTIN_STYLES[0].id, 'takaki-v5-porcelain');
   assert.equal(BUILTIN_STYLES[1].id, 'takaki-v45-gloss');
   assert.equal(DIRECTOR_PRESETS.length, 8);
@@ -462,12 +465,12 @@ async function runAllTests() {
   const sseOut = parseSsePayload(mockSse);
   assert.deepEqual(JSON.parse(sseOut), { shots: [{ shotIndex: 1, scenePrompt: '1girl' }] });
 
-  console.log('[8/26] v1.7.1 manifest branding, settings defaults & hydrateSettings boundary fallback...');
+  console.log('[8/28] v1.7.3 manifest branding, settings defaults & hydrateSettings boundary fallback...');
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'manifest.json'), 'utf8'));
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   assert.equal(manifest.display_name, '🎨 CN的文生图插件');
-  assert.equal(manifest.version, '1.7.2');
-  assert.equal(pkg.version, '1.7.2');
+  assert.equal(manifest.version, '1.7.3');
+  assert.equal(pkg.version, '1.7.3');
 
   assert.equal(DEFAULT_SETTINGS.cardGlassStyle, 'frost_a');
   assert.equal(DEFAULT_SETTINGS.showCardEngineToggle, false);
@@ -1978,8 +1981,8 @@ async function runAllTests() {
       throw new Error(`Unsupported WebP chunk: ${chunk}`);
     }
 
-    assert.equal(BUILTIN_STYLES.length, 70);
-    assert.equal(BUNDLED_PREVIEW_STYLE_IDS.size, 70, 'All 70 built-in styles must have bundled previews');
+    assert.equal(BUILTIN_STYLES.length, 71);
+    assert.equal(BUNDLED_PREVIEW_STYLE_IDS.size, 71, 'All 71 built-in styles must have bundled previews');
     for (const s of BUILTIN_STYLES) {
       assert.equal(BUNDLED_PREVIEW_STYLE_IDS.has(s.id), true, `Missing style in BUNDLED_PREVIEW_STYLE_IDS: ${s.id}`);
       const wp = path.join(ROOT_DIR, 'assets', 'style-previews', `${s.id}.webp`);
@@ -3374,6 +3377,183 @@ async function runAllTests() {
       'Chat B orphan cleanup MUST NOT delete Chat A images or untagged legacy images'
     );
 
+    console.log('[28/28] v1.7.3 Bundled 4-slot 0-Anlas pre-encoded Vibe pack (st41), raw-image guard, lazy loader & JSON import...');
+    resetBundledVibePackCacheForTest();
+
+    // 1) Built-in st41 style & preview WebP check
+    const st41 = findStyleById('st41-nc-4vibe-warmcel-v45', DEFAULT_SETTINGS);
+    assert.equal(st41.id, 'st41-nc-4vibe-warmcel-v45');
+    assert.equal(st41.engine, 'v45');
+    assert.equal(st41.model, 'nai-diffusion-4-5-full');
+    assert.equal(st41.vibePackId, 'nc-4master-v45');
+    assert.equal(st41.params.steps, 28);
+    assert.equal(st41.params.scale, 5.5);
+    assert.equal(st41.params.cfgRescale, 0.2);
+    const st41PreviewPath = path.join(ROOT_DIR, 'assets', 'style-previews', 'st41-nc-4vibe-warmcel-v45.webp');
+    assert.equal(fs.existsSync(st41PreviewPath), true, 'Missing st41 preview WebP');
+
+    // 2) sanitizeZeroAnlasCachedVibes: accept real 4 slots, block PNG/JPEG/WebP/data:image/, clamp <= 4
+    const bundledPackRaw = JSON.parse(
+      fs.readFileSync(path.join(ROOT_DIR, 'src', 'data', 'nc_v45_4vibe_pack.json'), 'utf8')
+    );
+    assert.equal(bundledPackRaw.packId, 'nc-4master-v45');
+    assert.equal(bundledPackRaw.model, 'nai-diffusion-4-5-full');
+    assert.equal(bundledPackRaw.slots.length, 4);
+
+    const sanitizedReal = sanitizeZeroAnlasCachedVibes(bundledPackRaw.slots);
+    assert.equal(sanitizedReal.length, 4, 'Must accept all 4 real pre-encoded vibe slots');
+    assert.deepEqual(
+      sanitizedReal.map((s) => s.strength),
+      [0.28, 0.25, 0.26, 0.21]
+    );
+
+    const validKey = 'a'.repeat(64);
+    const fakePngB64 = Buffer.concat([rawPng, Buffer.alloc(128, 0x41)]).toString('base64');
+    const fakeJpegB64 = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(140, 0x42)]).toString('base64');
+    const fakeWebpB64 = Buffer.concat([Buffer.from('RIFF\x24\x00\x00\x00WEBP', 'latin1'), Buffer.alloc(140, 0x43)]).toString('base64');
+    const fakeDataUrl = `data:image/png;base64,${fakePngB64}`;
+    const blockedRes = sanitizeZeroAnlasCachedVibes([
+      { cache_secret_key: validKey, data: fakePngB64, strength: 0.3 },
+      { cache_secret_key: validKey, data: fakeJpegB64, strength: 0.3 },
+      { cache_secret_key: validKey, data: fakeWebpB64, strength: 0.3 },
+      { cache_secret_key: validKey, data: fakeDataUrl, strength: 0.3 },
+      { cache_secret_key: 'not-64-hex', data: sanitizedReal[0].data, strength: 0.3 },
+      { cache_secret_key: validKey, data: sanitizedReal[0].data, strength: 2.5 },
+      { cache_secret_key: validKey, data: 'QUJDRA==', strength: 0.3 },
+    ]);
+    assert.equal(blockedRes.length, 0, 'Must reject all disguised raw images, data URLs, invalid keys, short data & out-of-range strengths');
+
+    const clampedFive = sanitizeZeroAnlasCachedVibes([...bundledPackRaw.slots, bundledPackRaw.slots[0]]);
+    assert.equal(clampedFive.length, 4, 'Must strictly clamp pre-encoded vibes to <= 4 free slots');
+
+    // 3) buildNaiRequestBody + generateIllustrationWithNai with st41 lazy loader
+    const loadedPack = await loadBundledVibePack('nc-4master-v45');
+    assert.equal(loadedPack.length, 4);
+    const directBody = buildNaiRequestBody(
+      st41,
+      '1girl, test',
+      'lowres',
+      { width: 832, height: 1216, steps: 28, n_samples: 1, seed: 12345 },
+      [],
+      [],
+      loadedPack
+    );
+    assert.equal(directBody.parameters.reference_image_multiple_cached.length, 4);
+    assert.deepEqual(directBody.parameters.reference_strength_multiple, [0.28, 0.25, 0.26, 0.21]);
+    assert.equal(directBody.parameters.normalize_reference_strength_multiple, false);
+    assert.equal('reference_image_multiple' in directBody.parameters, false);
+    assert.equal('reference_information_extracted_multiple' in directBody.parameters, false);
+
+    // Ensure V5 style never attaches V4.5 cached vibes
+    const v5BodyNoVibe = buildNaiRequestBody(
+      v5Style,
+      '1girl, test',
+      'lowres',
+      { width: 832, height: 1216, steps: 28, n_samples: 1, seed: 12345 },
+      [],
+      [],
+      loadedPack
+    );
+    assert.equal('reference_image_multiple_cached' in v5BodyNoVibe.parameters, false);
+
+    resetBundledVibePackCacheForTest();
+    let capturedVibeReqBody = null;
+    const vibeMockFetch = async (url, opts) => {
+      const u = String(url);
+      if (u.includes('/ai/generate-image')) {
+        capturedVibeReqBody = JSON.parse(opts.body);
+        return {
+          ok: true,
+          status: 200,
+          arrayBuffer: async () => rawPng.buffer.slice(rawPng.byteOffset, rawPng.byteOffset + rawPng.byteLength),
+        };
+      }
+      if (u.includes('/api/images/upload')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ path: '/user/images/Test/lni_vibe_test.png' }),
+        };
+      }
+      return { ok: false, status: 404, text: async () => '' };
+    };
+    await generateIllustrationWithNai({
+      scenePrompt: '1girl, warm lamp bedroom',
+      orientation: 'portrait',
+      style: st41,
+      settings: {
+        ...DEFAULT_SETTINGS,
+        naiBaseUrl: 'https://api.novelai.net',
+        naiApiKey: 'test-ascii-key-12345',
+        zeroAnlasLock: true,
+      },
+      seed: 20261901,
+      ctx: ctxChatB,
+      fetchImpl: vibeMockFetch,
+    });
+    assert.ok(capturedVibeReqBody, 'Expected generateIllustrationWithNai to send request');
+    assert.equal(capturedVibeReqBody.model, 'nai-diffusion-4-5-full');
+    assert.equal(capturedVibeReqBody.parameters.reference_image_multiple_cached.length, 4);
+    assert.deepEqual(
+      capturedVibeReqBody.parameters.reference_strength_multiple,
+      [0.28, 0.25, 0.26, 0.21]
+    );
+    assert.equal(capturedVibeReqBody.parameters.normalize_reference_strength_multiple, false);
+    assert.equal('reference_image_multiple' in capturedVibeReqBody.parameters, false);
+    assert.equal('reference_information_extracted_multiple' in capturedVibeReqBody.parameters, false);
+
+    // 4) parseImportedStylePackJson preserves 4 cachedVibes slots & strips invalid/V5 vibes
+    const portableImportPackJson = JSON.stringify({
+      schemaVersion: 2,
+      exportedAt: '2026-12-30T00:00:00Z',
+      styles: [
+        {
+          ...st41,
+          cachedVibes: [...bundledPackRaw.slots, { cache_secret_key: validKey, data: fakePngB64, strength: 0.4 }],
+        },
+        {
+          id: 'v5_should_strip_vibes',
+          name: 'V5不应带V45缓存Vibe',
+          engine: 'v5',
+          prefixPrompt: 'year 2025',
+          vibePackId: 'nc-4master-v45',
+          cachedVibes: bundledPackRaw.slots,
+        },
+      ],
+    });
+    const importedVibeCards = parseImportedStylePackJson(portableImportPackJson);
+    assert.equal(importedVibeCards.length, 2);
+    const importedSt41 = importedVibeCards.find((c) => c.id === 'imp_st41-nc-4vibe-warmcel-v45');
+    assert.ok(importedSt41, 'Imported st41 card must be parsed with imp_ prefix on builtin id conflict');
+    assert.equal(importedSt41.vibePackId, 'nc-4master-v45');
+    assert.equal(importedSt41.cachedVibes.length, 4, 'Imported st41 card must retain 4 valid cachedVibes slots');
+    assert.deepEqual(
+      importedSt41.cachedVibes.map((s) => s.strength),
+      [0.28, 0.25, 0.26, 0.21]
+    );
+    const importedV5Strip = importedVibeCards.find((c) => c.id === 'v5_should_strip_vibes');
+    assert.equal('cachedVibes' in importedV5Strip, false, 'V5 imported cards must omit V4.5 cachedVibes');
+    assert.equal('vibePackId' in importedV5Strip, false, 'V5 imported cards must omit V4.5 vibePackId');
+
+    // Also verify actual local archive import JSON if present on this workstation
+    const localArchiveImportPath = path.join(
+      path.parse(ROOT_DIR).root,
+      'AntigravityData',
+      '画图',
+      '暖灯微醺湿肤平涂_V45四槽0点数Vibe画风包_20261230',
+      'luker_nai_illustrator_st41_warmcel_4vibe_import.json'
+    );
+    if (fs.existsSync(localArchiveImportPath)) {
+      const archiveParsed = parseImportedStylePackJson(fs.readFileSync(localArchiveImportPath, 'utf8'));
+      assert.equal(archiveParsed.length, 1);
+      assert.equal(archiveParsed[0].cachedVibes.length, 4);
+      assert.deepEqual(
+        archiveParsed[0].cachedVibes.map((s) => s.strength),
+        [0.28, 0.25, 0.26, 0.21]
+      );
+    }
+
+    resetBundledVibePackCacheForTest();
     resetV45CleanVaultCacheForTest();
     resetGalleryStateForTest();
     resetAgyTrialsVaultCacheForTest();
@@ -3389,7 +3569,7 @@ async function runAllTests() {
     else globalThis.__LUKER_TOP_STATUS_BAR__ = prevBus;
   }
 
-  console.log('\n[ALL 27 TEST SUITES PASSED] Zero errors.');
+  console.log('\n[ALL 28 TEST SUITES PASSED] Zero errors.');
 }
 
 runAllTests().catch((err) => {

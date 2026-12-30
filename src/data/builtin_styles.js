@@ -83,6 +83,7 @@ export const BUNDLED_PREVIEW_STYLE_IDS = new Set([
   "st38-sigea-quinn-cyan-v5",
   "st39-sigea-uday-clean-v45",
   "st40-sigea-stormpeak-epic-v45",
+  "st41-nc-4vibe-warmcel-v45",
   "ba01-ratatatat74-v45",
   "ba01-ratatatat74-v5",
   "ba02-terasumc-v45",
@@ -1231,6 +1232,28 @@ export const BUILTIN_STYLES = [
       "steps": 28,
       "scale": 5.8,
       "cfgRescale": 0.24,
+      "sampler": "k_euler_ancestral",
+      "scheduler": "karras",
+      "variety": false
+    }
+  },
+  {
+    "id": "st41-nc-4vibe-warmcel-v45",
+    "name": "暖灯微醺湿肤平涂 · 四槽0点数Vibe (V4.5)",
+    "category": "erotic",
+    "badge": "4槽0点数Vibe · V4.5",
+    "engine": "v45",
+    "model": "nai-diffusion-4-5-full",
+    "pairedFallbackId": "st41-nc-4vibe-warmcel-v45",
+    "vibePackId": "nc-4master-v45",
+    "description": "四槽预编码Vibe驱动（Opus永久0点数）：暖琥珀定向灯光、竖排微醺红晕与湿润赛璐璐平涂肤质，异族多特征与双人露骨体位还原稳定。",
+    "prefixPrompt": "year 2025, clean fine dark-brown lineart, flat cel shading, anime coloring, smooth skin blush, crisp diamond-shaped white specular highlights, directional warm indoor lighting, deep clean shadows, high contrast, masterpiece, best quality, very aesthetic, absurdres",
+    "suffixPrompt": "very aesthetic, masterpiece, no text",
+    "negativePrompt": "lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, monochrome, greyscale, multiple views, split screen, comic, manga, panels, 4koma, 2koma, inset, border, frame, speech bubble, thought bubble, dialogue, text, watermark, signature, username, logo, chibi, loli, shota, child, childish, cute round anime face, giant anime eyes, dot nose, 3d, photorealistic, heavy impasto, oil brushstrokes, thick black western comic outlines, pastel washed out, foggy grey shadows, yellow-green color cast, bad anatomy, bad hands, extra digits, missing fingers, fused fingers, extra limbs, missing limbs, censored, mosaic censoring, bar censor",
+    "params": {
+      "steps": 28,
+      "scale": 5.5,
+      "cfgRescale": 0.2,
       "sampler": "k_euler_ancestral",
       "scheduler": "karras",
       "variety": false

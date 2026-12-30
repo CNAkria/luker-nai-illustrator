@@ -273,8 +273,161 @@ const FORBIDDEN_ANLAS_FIELDS = [
   'director_reference_secondary_strength_values',
 ];
 
+const BUNDLED_VIBE_PACK_FILES = Object.freeze({
+  'nc-4master-v45': './data/nc_v45_4vibe_pack.json',
+});
+const MAX_ZERO_ANLAS_CACHED_VIBES = 4;
+const HEX64_RE = /^[0-9a-f]{64}$/i;
+const PURE_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+
 let cachedQuota = null;
 let naiQueueTail = Promise.resolve();
+const bundledVibePackCache = new Map();
+
+function decodeBase64PrefixBytes(b64Str, maxBytes = 12) {
+  const clean = String(b64Str || '').trim();
+  if (!clean || !PURE_BASE64_RE.test(clean) || clean.length % 4 === 1) {
+    return null;
+  }
+  const charsNeeded = Math.ceil(maxBytes / 3) * 4;
+  const slice = clean.slice(0, Math.min(clean.length, charsNeeded));
+  const padded = slice.length % 4 === 0 ? slice : slice + '='.repeat(4 - (slice.length % 4));
+  try {
+    if (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function') {
+      return Uint8Array.from(Buffer.from(padded, 'base64'));
+    }
+    if (typeof atob === 'function') {
+      const bin = atob(padded);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) {
+        out[i] = bin.charCodeAt(i);
+      }
+      return out;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function isRawImageHeaderBytes(bytes) {
+  if (!bytes || bytes.length < 4) return false;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return true;
+  }
+  // JPEG: FF D8
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) {
+    return true;
+  }
+  // RIFF / WebP: "RIFF"
+  if (
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function sanitizeZeroAnlasCachedVibes(rawSlots) {
+  if (!Array.isArray(rawSlots) || rawSlots.length === 0) return [];
+  const valid = [];
+  for (const item of rawSlots) {
+    if (valid.length >= MAX_ZERO_ANLAS_CACHED_VIBES) break;
+    if (!item || typeof item !== 'object') continue;
+
+    const secretKeyRaw = typeof item.cache_secret_key === 'string' ? item.cache_secret_key.trim() : '';
+    if (!HEX64_RE.test(secretKeyRaw)) continue;
+
+    const dataRaw = typeof item.data === 'string' ? item.data.trim() : '';
+    if (dataRaw.length < 128) continue;
+    if (/^data:/i.test(dataRaw)) continue;
+    if (/\s/.test(dataRaw)) continue;
+
+    const prefixBytes = decodeBase64PrefixBytes(dataRaw, 12);
+    if (!prefixBytes || prefixBytes.length < 8) continue;
+    if (isRawImageHeaderBytes(prefixBytes)) continue;
+
+    if (
+      item.strength === null ||
+      item.strength === undefined ||
+      item.strength === '' ||
+      typeof item.strength === 'boolean'
+    ) {
+      continue;
+    }
+    const strength = Number(item.strength);
+    if (!Number.isFinite(strength) || strength < -2 || strength > 2) continue;
+
+    valid.push({
+      cache_secret_key: secretKeyRaw.toLowerCase(),
+      data: dataRaw,
+      strength,
+    });
+  }
+  return valid;
+}
+
+export function resetBundledVibePackCacheForTest() {
+  bundledVibePackCache.clear();
+}
+
+export async function loadBundledVibePack(packId, fetchImpl = globalThis.fetch) {
+  const key = String(packId || '').trim();
+  const relPath = BUNDLED_VIBE_PACK_FILES[key];
+  if (!relPath) return [];
+  if (bundledVibePackCache.has(key)) {
+    return bundledVibePackCache.get(key);
+  }
+
+  const url = new URL(relPath, import.meta.url);
+  const isNodeFileUrl =
+    url.protocol === 'file:' &&
+    typeof process !== 'undefined' &&
+    Boolean(process?.versions?.node);
+
+  let parsed = null;
+  let fetchErr = null;
+  if (typeof fetchImpl === 'function' && !(isNodeFileUrl && fetchImpl === globalThis.fetch)) {
+    try {
+      const res = await fetchImpl(url);
+      if (res && res.ok) {
+        parsed = await res.json();
+      } else {
+        fetchErr = new Error(`读取内置预编码 Vibe 特征包失败 (HTTP ${res?.status ?? 'ERR'})`);
+      }
+    } catch (err) {
+      fetchErr = err;
+    }
+  }
+
+  if (!parsed && isNodeFileUrl) {
+    const { readFile } = await import('node:fs/promises');
+    const rawText = await readFile(url, 'utf8');
+    parsed = JSON.parse(rawText);
+  }
+
+  if (!parsed) {
+    throw fetchErr || new Error(`无法加载内置预编码 Vibe 特征包: ${key}`);
+  }
+
+  const validSlots = sanitizeZeroAnlasCachedVibes(parsed?.slots);
+  bundledVibePackCache.set(key, validSlots);
+  return validSlots;
+}
 
 export function normalizeNaiBaseUrl(url) {
   let clean = normalizeBaseUrl(url);
@@ -481,7 +634,8 @@ export function buildNaiRequestBody(
   fullUc,
   safeParams,
   charCaptions = [],
-  charNegativeCaptions = []
+  charNegativeCaptions = [],
+  resolvedCachedVibes = null
 ) {
   const isV5 =
     effectiveStyle.engine === 'v5' ||
@@ -524,6 +678,20 @@ export function buildNaiRequestBody(
       legacy_uc: false,
     },
   };
+
+  if (!isV5) {
+    const validVibes = sanitizeZeroAnlasCachedVibes(
+      resolvedCachedVibes || effectiveStyle?.cachedVibes
+    );
+    if (validVibes.length > 0) {
+      params.reference_image_multiple_cached = validVibes.map((v) => ({
+        cache_secret_key: v.cache_secret_key,
+        data: v.data,
+      }));
+      params.reference_strength_multiple = validVibes.map((v) => v.strength);
+      params.normalize_reference_strength_multiple = false;
+    }
+  }
 
   if (effectiveStyle.params?.variety) {
     params.skip_cfg_above_sigma = 19;
@@ -665,13 +833,29 @@ export async function generateIllustrationWithNai({
       floorText,
     });
 
+    const isV5Effective =
+      effectiveStyle.engine === 'v5' ||
+      /diffusion-5/i.test(String(effectiveStyle.model || ''));
+    let resolvedCachedVibes = null;
+    if (!isV5Effective) {
+      if (Array.isArray(effectiveStyle.cachedVibes) && effectiveStyle.cachedVibes.length > 0) {
+        resolvedCachedVibes = sanitizeZeroAnlasCachedVibes(effectiveStyle.cachedVibes);
+      } else if (typeof effectiveStyle.vibePackId === 'string' && effectiveStyle.vibePackId.trim()) {
+        resolvedCachedVibes = await loadBundledVibePack(
+          effectiveStyle.vibePackId.trim(),
+          fetchImpl
+        );
+      }
+    }
+
     const body = buildNaiRequestBody(
       effectiveStyle,
       fullPrompt,
       fullUc,
       safeParams,
       charCaptions,
-      charNegativeCaptions
+      charNegativeCaptions,
+      resolvedCachedVibes
     );
 
     const retryDelays = [2500, 5000];
